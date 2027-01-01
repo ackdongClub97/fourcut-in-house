@@ -4,7 +4,8 @@ import type { Photo } from './frames';
 export type Background =
   | { type: 'original' }
   | { type: 'color'; color: string }
-  | { type: 'photo'; photo: Photo };
+  /** id는 서버에 올린 배경에만 있다. */
+  | { type: 'photo'; photo: Photo; id?: string };
 
 export const ORIGINAL: Background = { type: 'original' };
 export const BACKGROUND_COLORS = [
@@ -16,8 +17,10 @@ export const BACKGROUND_COLORS = [
 
 const MAX_SIDE = 1600;
 
-/** 고른 사진을 배경으로 쓸 크기로 줄인다. 사진은 이 브라우저 안에서만 쓴다. */
-export async function loadBackgroundPhoto(file: File): Promise<Photo> {
+/** 고른 사진을 배경으로 쓸 크기로 줄인다. */
+export async function loadBackgroundPhoto(
+  file: File,
+): Promise<HTMLCanvasElement> {
   const image = await createImageBitmap(file);
   const scale = Math.min(1, MAX_SIDE / Math.max(image.width, image.height));
   const canvas = document.createElement('canvas');

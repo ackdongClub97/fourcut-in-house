@@ -10,10 +10,9 @@ import {
   Post,
   Put,
 } from '@nestjs/common';
+import { bearer } from './bearer.js';
+import { IceService } from './ice.service.js';
 import { RoomService } from './room.service.js';
-
-/** "Authorization: Bearer 토큰"에서 토큰만 꺼낸다. */
-const bearer = (header?: string) => header?.replace(/^Bearer /i, '');
 
 /** 1: 블랙, 2: 화이트. 화면의 web/src/frames.ts와 같아야 한다. */
 const FRAME_IDS = [1, 2];
@@ -28,7 +27,10 @@ function parseFrameId(body: { frameId?: unknown } | undefined): number {
 
 @Controller('rooms')
 export class RoomController {
-  constructor(@Inject(RoomService) private readonly rooms: RoomService) {}
+  constructor(
+    @Inject(RoomService) private readonly rooms: RoomService,
+    @Inject(IceService) private readonly ice: IceService,
+  ) {}
 
   @Post()
   create() {
@@ -38,6 +40,16 @@ export class RoomController {
   @Get(':code')
   get(@Param('code') code: string) {
     return this.rooms.get(code);
+  }
+
+  /** 통화를 연결할 때 쓰는 서버 주소. 참가자만 받을 수 있다. */
+  @Get(':code/ice')
+  async iceServers(
+    @Param('code') code: string,
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const me = await this.rooms.findParticipant(code, bearer(authorization));
+    return { iceServers: this.ice.serversFor(me.id) };
   }
 
   @Post(':code/join')

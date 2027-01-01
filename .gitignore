@@ -9,3 +9,5 @@ coverage/
 .DS_Store
 *.tsbuildinfo
 dist-web/
+# 참가자가 찍은 사진. 절대 올리지 않는다.
+storage/

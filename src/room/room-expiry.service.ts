@@ -7,7 +7,8 @@ import { ROOM_CHANGED } from './room.events.js';
 
 /**
  * 방 만료 규칙
- *  1. 촬영이 끝난 뒤 방장이 나가면 바로 만료 (HOST_LEFT)
+ *  1. 촬영을 시작한 뒤 방장이 나가면 바로 만료 (HOST_LEFT)
+ *     촬영 중에 방장의 연결이 30초 끊겨도 같다 (ShootingService)
  *  2. 촬영을 시작하지 않고 10분이 지나면 만료 (NOT_STARTED)
  *  3. 그 밖의 방은 24시간 뒤 만료 (RETENTION)
  * 2번과 3번은 room.expires_at 시각으로 판단한다.
@@ -42,12 +43,12 @@ export class RoomExpiryService {
     if (result.affectedRows === 1) this.events.emit(ROOM_CHANGED, code);
   }
 
-  /** 촬영이 끝난 방이면 만료시킨다. 촬영 전이나 촬영 중이면 아무것도 바꾸지 않는다. */
+  /** 촬영을 시작한 방이면 만료시킨다. 촬영 전이면 아무것도 바꾸지 않는다. */
   async expireByHostLeaving(roomId: number): Promise<boolean> {
     const [result] = await this.pool.execute<ResultSetHeader>(
       `UPDATE room
           SET status = 'EXPIRED', expired_reason = 'HOST_LEFT', expires_at = NOW(3)
-        WHERE id = ? AND status IN ('UPLOADING', 'COMPOSING', 'COMPLETED')`,
+        WHERE id = ? AND status IN ('SHOOTING', 'UPLOADING', 'PICKING', 'COMPOSING', 'COMPLETED')`,
       [roomId],
     );
     return result.affectedRows === 1;

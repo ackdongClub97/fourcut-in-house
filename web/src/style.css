@@ -70,17 +70,92 @@ dialog h2 {
 dialog p {
   margin: 0 0 8px;
 }
-#my-video {
-  display: block;
-  width: 100%;
+#call {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+#call figure {
+  position: relative;
+  flex: 1;
+  min-width: 0;
   max-width: 240px;
   aspect-ratio: 3 / 4;
-  margin: 0 auto 16px;
+  margin: 0;
+  overflow: hidden;
   border-radius: 12px;
-  object-fit: cover;
+  color: #fff;
   background: #111;
-  /* 거울처럼 보이게 한다. */
+}
+#call video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* 모두 거울처럼 보여 준다. 사진도 같은 방향으로 저장한다 (shooting.ts). */
   transform: scaleX(-1);
+}
+#call p {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 8px;
+  font-size: 14px;
+  text-align: center;
+  background: #111;
+}
+#call figcaption {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: rgb(0 0 0 / 60%);
+}
+/* 촬영 중에는 네컷의 한 컷과 같은 모양으로 보여 준다. 보이는 만큼 사진에 들어간다. */
+#call.shooting {
+  gap: 0;
+}
+#call.shooting figure {
+  flex: 0 0 calc(100% / var(--people));
+  max-width: none;
+  aspect-ratio: var(--cell);
+  border-radius: 0;
+}
+#countdown {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 72px;
+  color: #666;
+}
+#countdown strong {
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  color: #222;
+}
+#countdown.big strong {
+  font-size: 64px;
+  line-height: 1;
+  color: #c62828;
+}
+/* 사진을 보느라 화면을 내려도 남은 시간이 보이게 한다. */
+#countdown.picking {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 48px;
+  background: #fff;
+}
+#countdown.picking strong {
+  font-size: 28px;
+}
+/* 고르는 동안에는 사진이 잘 보이도록 얼굴을 작게 보여 준다. */
+#call.small figure {
+  max-width: 110px;
 }
 canvas {
   display: block;

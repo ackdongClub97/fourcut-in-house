@@ -19,7 +19,37 @@ export interface PickState {
 /** 방장만 넘긴다. 없으면 보기만 하는 참가자 화면이 된다. */
 export interface HostActions {
   onChange: (state: PickState) => void;
-  onConfirm: (state: PickState) => void;
+  /** 끝날 때까지 확정 버튼을 다시 누르지 못한다. */
+  onConfirm: (state: PickState) => void | Promise<void>;
+  /** 친구도 볼 수 있게 배경 사진을 올리고 id를 받는다. */
+  saveBackground?: (photo: Blob) => Promise<string>;
+}
+
+const toJpeg = (canvas: HTMLCanvasElement) =>
+  new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('사진 변환 실패'))),
+      'image/jpeg',
+      0.9,
+    ),
+  );
+
+/** 확정한 네컷. 배경을 바꿨으면 사람을 오려 낸 뒤 다시 그린다. */
+export function finalStrip(cuts: Cut[], frame: Frame, state: PickState) {
+  const strip = element('canvas', { className: 'strip' });
+  strip.setAttribute('role', 'img');
+  strip.setAttribute('aria-label', '완성된 네컷');
+  const chosen = state.cutNos.map((cutNo) => cuts[cutNo - 1]);
+  const draw = () =>
+    drawStrip(strip, chosen, frame, state.filter, state.background);
+  draw();
+  if (state.background.type !== 'original') {
+    const photos = chosen.flat().filter((photo) => photo !== null);
+    prepareCutouts(photos).then(draw, (error: unknown) => {
+      console.warn('배경을 바꾸지 못했습니다.', error);
+    });
+  }
+  return strip;
 }
 
 let pickerCount = 0;
@@ -42,13 +72,22 @@ export function showCutPicker(
   cuts: Cut[],
   frame: Frame,
   host?: HostActions,
-) {
-  let state: PickState = {
+  initial: PickState = {
     step: 'cuts',
     cutNos: [],
     filter: 'none',
     background: ORIGINAL,
-  };
+  },
+) {
+  let state = initial;
+  const shot = cuts.filter((cut) => cut.some((photo) => photo));
+  /** 찍힌 컷이 4개보다 적으면 있는 것만 고른다. */
+  const need = Math.min(PICK_COUNT, shot.length);
+  if (host && state.step === 'decorate') {
+    // 새로고침해서 돌아와도 뒤로 가기로 컷 고르기에 갈 수 있게 한다.
+    history.replaceState(null, '');
+    history.pushState({ step: 'decorate' }, '');
+  }
   const cleanup = new AbortController();
   const pickerNo = ++pickerCount;
 
@@ -73,11 +112,12 @@ export function showCutPicker(
       const { cutNos } = state;
       if (cutNos.includes(cutNo)) {
         change({ cutNos: cutNos.filter((no) => no !== cutNo) });
-      } else if (cutNos.length < PICK_COUNT) {
+      } else if (cutNos.length < need) {
         change({ cutNos: [...cutNos, cutNo] });
       }
     };
-    grid.append(button);
+    // 아무도 찍히지 않은 컷은 보여 주지 않는다.
+    if (shot.includes(cut)) grid.append(button);
     return { cutNo, button, badge };
   });
   const next = element('button', {
@@ -147,9 +187,11 @@ export function showCutPicker(
     if (!selected) return;
     try {
       const photo = await loadBackgroundPhoto(selected);
-      change({ background: { type: 'photo', photo } });
+      status.textContent = '친구에게도 보이도록 사진을 올리고 있어요.';
+      const id = await host?.saveBackground?.(await toJpeg(photo));
+      change({ background: { type: 'photo', photo, id } });
     } catch {
-      status.textContent = '이 사진은 열 수 없어요. 다른 사진을 골라 주세요.';
+      status.textContent = '이 사진은 쓸 수 없어요. 다시 골라 주세요.';
     }
   };
   const videoNotice = element('p', {
@@ -167,7 +209,11 @@ export function showCutPicker(
     type: 'button',
     textContent: '이대로 확정하기',
   });
-  confirm.onclick = () => host?.onConfirm(state);
+  confirm.onclick = async () => {
+    confirm.disabled = true;
+    await host?.onConfirm(state);
+    confirm.disabled = false;
+  };
   const back = element('button', {
     type: 'button',
     className: 'secondary',
@@ -192,7 +238,7 @@ export function showCutPicker(
       (event) => {
         const wantsDecorate =
           (event.state as { step?: string } | null)?.step === 'decorate';
-        const ready = state.cutNos.length === PICK_COUNT;
+        const ready = state.cutNos.length === need;
         change({ step: wantsDecorate && ready ? 'decorate' : 'cuts' });
       },
       { signal: cleanup.signal },
@@ -232,7 +278,7 @@ export function showCutPicker(
     cutsScreen.hidden = step !== 'cuts';
     decorateScreen.hidden = step !== 'decorate';
 
-    const full = cutNos.length === PICK_COUNT;
+    const full = cutNos.length === need;
     for (const { cutNo, button, badge } of items) {
       const order = cutNos.indexOf(cutNo) + 1;
       badge.textContent = order ? String(order) : '';
@@ -247,7 +293,7 @@ export function showCutPicker(
           : `${cutNo}번째 사진`,
       );
     }
-    count.textContent = `${PICK_COUNT}장 중 ${cutNos.length}장을 골랐어요.`;
+    count.textContent = `${need}장 중 ${cutNos.length}장을 골랐어요.`;
     next.disabled = !full;
 
     for (const { id, radio } of radios) radio.checked = id === filter;
