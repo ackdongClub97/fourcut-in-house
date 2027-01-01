@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 다른 주소로 통신하지 않는다. MediaPipe의 사용 통계 전송도 여기서 막힌다. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self'" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>원격 영상 네컷</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>원격 영상 네컷</h1>
+      <p id="message" role="status"></p>
+      <p id="detail"></p>
+      <!-- 내 소리가 되돌아 들리지 않게 muted로 둔다. playsinline이 없으면 아이폰에서 전체 화면이 된다. -->
+      <video
+        id="my-video"
+        aria-label="내 카메라"
+        autoplay
+        muted
+        playsinline
+        hidden
+      ></video>
+      <section id="stage"></section>
+      <p id="privacy" class="notice" hidden>
+        카메라와 마이크를 사용해요. 찍은 사진과 영상은 24시간 안에 지우고,
+        목소리는 저장하지 않아요.
+      </p>
+      <button id="camera" type="button" hidden>카메라 켜기</button>
+      <button id="primary" type="button" hidden></button>
+      <button id="next" type="button" hidden>
+        입장 마감하고 프레임 고르기
+      </button>
+      <button id="leave" type="button" class="secondary" hidden>나가기</button>
+      <p id="error" role="alert"></p>
+    </main>
+
+    <dialog
+      id="leave-dialog"
+      aria-labelledby="leave-title"
+      aria-describedby="leave-text"
+    >
+      <h2 id="leave-title">방에서 나갈까요?</h2>
+      <p id="leave-text">
+        나가면 방이 바로 닫혀서 친구들도 사진과 영상을 받을 수 없어요.
+      </p>
+      <form method="dialog">
+        <button value="stay" autofocus>계속 있기</button>
+        <button value="leave" class="danger">나가기</button>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

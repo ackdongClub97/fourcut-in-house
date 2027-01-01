@@ -1,0 +1,193 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #222;
+  background: #fff;
+  word-break: keep-all;
+}
+main {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 48px 20px;
+}
+h1 {
+  font-size: 24px;
+}
+button {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #222;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+}
+button:focus-visible {
+  outline: 3px solid #6aa5ff;
+  outline-offset: 2px;
+}
+.secondary {
+  color: #222;
+  background: #eee;
+}
+.danger {
+  color: #c62828;
+  background: #fdecec;
+}
+#detail {
+  color: #666;
+}
+#error {
+  white-space: pre-line;
+  color: #c62828;
+}
+dialog {
+  width: min(340px, calc(100vw - 40px));
+  padding: 24px;
+  border: 0;
+  border-radius: 16px;
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+dialog h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+}
+dialog p {
+  margin: 0 0 8px;
+}
+#my-video {
+  display: block;
+  width: 100%;
+  max-width: 240px;
+  aspect-ratio: 3 / 4;
+  margin: 0 auto 16px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: #111;
+  /* 거울처럼 보이게 한다. */
+  transform: scaleX(-1);
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+fieldset {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+legend {
+  padding: 0;
+  font-weight: 600;
+}
+.frames,
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.frames label,
+.filters label {
+  flex: 1;
+  padding: 10px;
+  border: 2px solid #ddd;
+  border-radius: 10px;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.frames label:has(:checked),
+.filters label:has(:checked),
+.filters label.selected {
+  border-color: #222;
+  font-weight: 600;
+}
+.frames label:has(:focus-visible),
+.filters label:has(:focus-visible) {
+  outline: 3px solid #6aa5ff;
+}
+fieldset:disabled label {
+  cursor: default;
+}
+.views {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+.frames input,
+.filters input {
+  position: absolute;
+  opacity: 0;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  border: 1px solid #999;
+  border-radius: 50%;
+  vertical-align: -2px;
+}
+.frames canvas {
+  max-width: 110px;
+  margin: 0 auto 8px;
+  border: 1px solid #ddd;
+}
+.cuts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.cuts button {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 3px solid transparent;
+  background: none;
+}
+.cuts button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.cuts button.dim {
+  opacity: 0.5;
+}
+.cuts button[aria-pressed='true'] {
+  border-color: #2563eb;
+}
+.cuts span {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  border-radius: 50%;
+  line-height: 28px;
+  background: #2563eb;
+}
+.strip {
+  max-width: 240px;
+  margin: 20px auto 0;
+  border: 1px solid #ddd;
+}
+.notice {
+  margin: 16px 0 0;
+  color: #666;
+  text-align: center;
+}

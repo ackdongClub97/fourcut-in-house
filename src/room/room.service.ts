@@ -1,0 +1,301 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  GoneException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { createHash, randomBytes } from 'node:crypto';
+import type {
+  Pool,
+  PoolConnection,
+  ResultSetHeader,
+  RowDataPacket,
+} from 'mysql2/promise';
+import { DB_POOL } from '../database/database.module.js';
+import { RoomExpiryService } from './room-expiry.service.js';
+import { PARTICIPANT_REMOVED, ROOM_CHANGED } from './room.events.js';
+
+const MAX_PARTICIPANTS = 3;
+/** 이 상태가 지나면 촬영이 끝난 것이므로 초대 링크도 만료된다. */
+const BEFORE_SHOOTING_ENDS = ['WAITING', 'SELECTING', 'SHOOTING', 'PAUSED'];
+
+interface RoomRow extends RowDataPacket {
+  id: number;
+  code: string;
+  status: string;
+  frame_id: number | null;
+  joined_count: number;
+  expires_at: Date;
+  expired_reason: string | null;
+}
+
+interface ParticipantRow extends RowDataPacket {
+  id: number;
+  slot_no: number;
+  is_host: number;
+}
+
+const newToken = () => randomBytes(32).toString('base64url');
+const hash = (token: string) =>
+  createHash('sha256').update(token).digest('hex');
+
+@Injectable()
+export class RoomService {
+  constructor(
+    @Inject(DB_POOL) private readonly pool: Pool,
+    @Inject(RoomExpiryService) private readonly expiry: RoomExpiryService,
+    @Inject(EventEmitter2) private readonly events: EventEmitter2,
+  ) {}
+
+  async create() {
+    const code = randomBytes(9).toString('base64url');
+    const token = newToken();
+    await this.transaction(async (conn) => {
+      const [room] = await conn.execute<ResultSetHeader>(
+        `INSERT INTO room (code, joined_count, created_at, expires_at)
+         VALUES (?, 1, NOW(3), NOW(3) + INTERVAL 10 MINUTE)`,
+        [code],
+      );
+      await this.addParticipant(conn, room.insertId, token, 1, true);
+    });
+    return { ...(await this.get(code)), token, slotNo: 1 };
+  }
+
+  async get(code: string) {
+    const room = await this.findRoom(code);
+    return {
+      code: room.code,
+      status: room.status,
+      frameId: room.frame_id,
+      joinedCount: room.joined_count,
+      expiresAt: room.expires_at.toISOString(),
+      expiredReason: room.expired_reason,
+    };
+  }
+
+  /** 바뀐 상태를 참가자 모두에게 알리고, 요청한 사람에게도 돌려준다. */
+  private changed(code: string) {
+    this.events.emit(ROOM_CHANGED, code);
+    return this.get(code);
+  }
+
+  /** 실시간 연결을 맺을 때 이 방의 참가자인지 확인한다. 아니면 예외를 던진다. */
+  async findParticipantId(code: string, token: string): Promise<number> {
+    const room = await this.findRoom(code);
+    return (await this.authenticate(room.id, token)).id;
+  }
+
+  async join(code: string) {
+    const token = newToken();
+    const slotNo = await this.transaction(async (conn) => {
+      // 확인과 변경이 한 문장이라, 동시에 요청이 와도 3명을 넘지 않는다.
+      const [updated] = await conn.execute<ResultSetHeader>(
+        `UPDATE room SET joined_count = joined_count + 1
+          WHERE code = ? AND status = 'WAITING' AND expires_at > NOW(3)
+            AND joined_count < ?`,
+        [code, MAX_PARTICIPANTS],
+      );
+      if (updated.affectedRows === 0) return null;
+
+      // 위 UPDATE가 방을 잠갔으므로 빈자리를 고르는 동안 아무도 끼어들지 못한다.
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT r.id AS room_id, p.slot_no
+           FROM room r JOIN participant p ON p.room_id = r.id
+          WHERE r.code = ?`,
+        [code],
+      );
+      const used = new Set(rows.map((row) => row.slot_no as number));
+      let slot = 1;
+      while (used.has(slot)) slot++;
+      await this.addParticipant(
+        conn,
+        rows[0].room_id as number,
+        token,
+        slot,
+        false,
+      );
+      return slot;
+    });
+
+    if (slotNo === null) {
+      const room = await this.findActiveRoom(code);
+      if (!BEFORE_SHOOTING_ENDS.includes(room.status)) {
+        throw new GoneException('만료된 링크입니다.');
+      }
+      throw new ConflictException(
+        room.status === 'WAITING'
+          ? '방이 가득 찼습니다.'
+          : '입장이 마감된 방입니다.',
+      );
+    }
+    return { ...(await this.changed(code)), token, slotNo };
+  }
+
+  /** 입장을 마감하고 프레임 선택 단계로 넘어간다. 이때부터 아무도 새로 들어올 수 없다. */
+  async select(code: string, token: string | undefined) {
+    const room = await this.findActiveRoom(code);
+    const me = await this.authenticate(room.id, token);
+    if (!me.is_host)
+      throw new ForbiddenException('방장만 입장을 마감할 수 있습니다.');
+
+    const [result] = await this.pool.execute<ResultSetHeader>(
+      `UPDATE room SET status = 'SELECTING'
+        WHERE id = ? AND status = 'WAITING' AND expires_at > NOW(3)
+          AND joined_count >= 2`,
+      [room.id],
+    );
+    if (result.affectedRows === 0) {
+      const now = await this.findActiveRoom(code);
+      if (now.status === 'WAITING') {
+        throw new ConflictException(
+          '2명 이상 모여야 프레임을 고를 수 있습니다.',
+        );
+      }
+      // 버튼을 두 번 눌러도 이미 마감됐으면 성공으로 본다.
+      if (now.status !== 'SELECTING') {
+        throw new ConflictException('이미 촬영이 시작된 방입니다.');
+      }
+    }
+    return this.changed(code);
+  }
+
+  /** 방장이 고르는 중인 프레임을 저장해 참가자 화면에도 보이게 한다. 확정은 start가 한다. */
+  async chooseFrame(code: string, token: string | undefined, frameId: number) {
+    const room = await this.findActiveRoom(code);
+    const me = await this.authenticate(room.id, token);
+    if (!me.is_host)
+      throw new ForbiddenException('방장만 프레임을 고를 수 있습니다.');
+
+    const [result] = await this.pool.execute<ResultSetHeader>(
+      `UPDATE room SET frame_id = ?
+        WHERE id = ? AND status = 'SELECTING' AND expires_at > NOW(3)`,
+      [frameId, room.id],
+    );
+    if (result.affectedRows === 0) {
+      throw new ConflictException('프레임을 고르는 단계가 아닙니다.');
+    }
+    return this.changed(code);
+  }
+
+  /** 프레임을 확정하고 촬영을 시작한다. 2명 이상인지는 입장을 마감할 때 확인했다. */
+  async start(code: string, token: string | undefined, frameId: number) {
+    const room = await this.findActiveRoom(code);
+    const me = await this.authenticate(room.id, token);
+    if (!me.is_host) throw new ForbiddenException('방장만 시작할 수 있습니다.');
+
+    // TODO(영상통화 단계): 모두 카메라가 연결됐는지도 확인한다.
+    const [result] = await this.pool.execute<ResultSetHeader>(
+      `UPDATE room
+          SET status = 'SHOOTING', frame_id = ?,
+              expires_at = NOW(3) + INTERVAL 24 HOUR
+        WHERE id = ? AND status = 'SELECTING' AND expires_at > NOW(3)`,
+      [frameId, room.id],
+    );
+    if (result.affectedRows === 0) {
+      const now = await this.findActiveRoom(code);
+      throw new ConflictException(
+        now.status === 'WAITING'
+          ? '먼저 입장을 마감해야 합니다.'
+          : '이미 촬영이 시작된 방입니다.',
+      );
+    }
+    return this.changed(code);
+  }
+
+  /** 나가기 버튼을 눌렀을 때. 인터넷이 끊긴 경우에는 부르지 않는다. */
+  async leave(code: string, token: string | undefined) {
+    const room = await this.findActiveRoom(code);
+    const me = await this.authenticate(room.id, token);
+    if (me.is_host) {
+      await this.expiry.expireByHostLeaving(room.id);
+    } else {
+      await this.releaseSlot(room.id, me.id);
+    }
+    return this.changed(code);
+  }
+
+  /** 촬영 전에 손님이 나가면 자리를 비운다. 입장 마감 전이면 다른 친구가 들어올 수 있다. */
+  private async releaseSlot(roomId: number, participantId: number) {
+    const removed = await this.transaction(async (conn) => {
+      // 입장과 같은 순서(방 → 참가자)로 잠가야 교착 상태를 피한다.
+      const [rooms] = await conn.execute<RowDataPacket[]>(
+        `SELECT id FROM room
+          WHERE id = ? AND status IN ('WAITING', 'SELECTING') FOR UPDATE`,
+        [roomId],
+      );
+      if (rooms.length === 0) return false;
+      const [deleted] = await conn.execute<ResultSetHeader>(
+        'DELETE FROM participant WHERE id = ?',
+        [participantId],
+      );
+      // 나가기를 두 번 눌러도 인원은 한 번만 줄어든다.
+      await conn.execute(
+        'UPDATE room SET joined_count = joined_count - ? WHERE id = ?',
+        [deleted.affectedRows, roomId],
+      );
+      return deleted.affectedRows === 1;
+    });
+    if (removed) this.events.emit(PARTICIPANT_REMOVED, participantId);
+  }
+
+  private async findRoom(code: string): Promise<RoomRow> {
+    await this.expiry.expireDue(code);
+    const [rows] = await this.pool.execute<RoomRow[]>(
+      'SELECT * FROM room WHERE code = ?',
+      [code],
+    );
+    if (rows.length === 0) throw new NotFoundException('없는 방입니다.');
+    return rows[0];
+  }
+
+  private async findActiveRoom(code: string): Promise<RoomRow> {
+    const room = await this.findRoom(code);
+    if (room.status === 'EXPIRED') throw new GoneException('만료된 방입니다.');
+    return room;
+  }
+
+  private async authenticate(roomId: number, token: string | undefined) {
+    const [rows] = await this.pool.execute<ParticipantRow[]>(
+      'SELECT * FROM participant WHERE room_id = ? AND token_hash = ?',
+      [roomId, hash(token ?? '')],
+    );
+    if (rows.length === 0)
+      throw new UnauthorizedException('이 방의 참가자가 아닙니다.');
+    return rows[0];
+  }
+
+  private async addParticipant(
+    conn: PoolConnection,
+    roomId: number,
+    token: string,
+    slotNo: number,
+    isHost: boolean,
+  ) {
+    await conn.execute(
+      `INSERT INTO participant (room_id, token_hash, slot_no, is_host)
+       VALUES (?, ?, ?, ?)`,
+      [roomId, hash(token), slotNo, isHost],
+    );
+  }
+
+  private async transaction<T>(
+    work: (conn: PoolConnection) => Promise<T>,
+  ): Promise<T> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const result = await work(conn);
+      await conn.commit();
+      return result;
+    } catch (error) {
+      await conn.rollback();
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.env*
+!.env.example
+# NestJS 작업 지침. AGENTS.md의 명령으로 다시 설치한다.
+.agents/
+.claude/
+.DS_Store
+*.tsbuildinfo
+dist-web/

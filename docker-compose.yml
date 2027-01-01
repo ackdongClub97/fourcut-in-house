@@ -1,0 +1,21 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: remote-fourcut-mysql
+    ports:
+      - "127.0.0.1:3308:3306"
+    environment: # 비밀번호는 저장소에 올리지 않는 .env에서 읽는다.
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?.env에 DB_ROOT_PASSWORD를 적어 주세요}
+      MYSQL_USER: fourcut
+      MYSQL_PASSWORD: ${DB_PASSWORD:?.env에 DB_PASSWORD를 적어 주세요}
+      MYSQL_DATABASE: fourcut
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./db/schema.sql:/schema.sql:ro
+      - ./db/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: mysql -h127.0.0.1 -ufourcut -p$$MYSQL_PASSWORD fourcut_test -e "SELECT 1 FROM participant LIMIT 1"
+      interval: 2s
+      retries: 60
+volumes:
+  mysql-data:
