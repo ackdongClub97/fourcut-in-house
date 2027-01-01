@@ -12,6 +12,9 @@ const { DB_POOL } = await import('../src/database/database.module.js');
 const { RoomExpiryService } =
   await import('../src/room/room-expiry.service.js');
 
+const { RoomGateway } = await import('../src/room/room.gateway.js');
+const { RoomService } = await import('../src/room/room.service.js');
+
 describe('방', () => {
   let app: INestApplication<App>;
   let pool: Pool;
@@ -314,6 +317,36 @@ describe('방', () => {
       const counts = host.states.map((state) => state.joinedCount);
       expect(counts).toEqual(counts.toSorted((a, b) => a - b));
       expect(stranger.states).toHaveLength(1);
+    });
+
+    it('먼저 읽은 옛 상태가 늦게 준비돼도 최신 상태를 덮지 않는다', async () => {
+      const { code, token } = await create();
+      const host = connect(code, token);
+      await vi.waitFor(() => expect(host.states).toHaveLength(1));
+
+      // 첫 알림은 WAITING을 읽은 뒤 200ms 늦게 끝난다. 그사이 방이 바뀐다.
+      const rooms = app.get(RoomService);
+      const read = rooms.get.bind(rooms);
+      const slow = vi.spyOn(rooms, 'get').mockImplementationOnce(async (c) => {
+        const old = await read(c);
+        await setStatus(code, 'SELECTING');
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return old;
+      });
+      const gateway = app.get(RoomGateway);
+      const first = gateway.publish(code);
+      await vi.waitFor(async () =>
+        expect((await read(code)).status).toBe('SELECTING'),
+      );
+      await Promise.all([first, gateway.publish(code)]);
+      slow.mockRestore();
+
+      await vi.waitFor(() => expect(host.states).toHaveLength(3));
+      expect(host.states.map((state) => state.status)).toEqual([
+        'WAITING',
+        'WAITING',
+        'SELECTING',
+      ]);
     });
 
     it('방이 만료되면 이유를 알리고 연결을 끊는다', async () => {
