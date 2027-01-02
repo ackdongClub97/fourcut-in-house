@@ -20,7 +20,8 @@
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "web": "vite --config web/vite.config.ts",
-    "web:build": "tsc -p web && vite build --config web/vite.config.ts"
+    "web:build": "tsc -p web && vite build --config web/vite.config.ts",
+    "web:phone": "npm run web:build && vite preview --config web/vite.config.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

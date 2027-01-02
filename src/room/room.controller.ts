@@ -49,7 +49,7 @@ export class RoomController {
     @Headers('authorization') authorization: string | undefined,
   ) {
     const me = await this.rooms.findParticipant(code, bearer(authorization));
-    return { iceServers: this.ice.serversFor(me.id) };
+    return { iceServers: await this.ice.serversFor(me.id) };
   }
 
   @Post(':code/join')

@@ -1,3 +1,5 @@
+import { shutterSamples } from './shutter-sound';
+
 const FLASH_MS = 300;
 /** 깜빡인 뒤 찍힌 컷을 보여 주는 시간 */
 const SHOW_MS = 1000;
@@ -16,6 +18,7 @@ export function mirrorOf(video: HTMLVideoElement) {
 }
 
 let audio: AudioContext | undefined;
+let shutter: AudioBuffer | undefined;
 
 /** 브라우저는 화면을 한 번 누른 뒤에만 소리를 허용한다. 누를 때마다 부르면 그때 준비한다. */
 export function prepareShutterSound() {
@@ -27,28 +30,16 @@ export function prepareShutterSound() {
   }
 }
 
-/** 셔터가 열리고 닫히는 "찰칵" 소리를 직접 만든다. */
 function playShutter() {
   if (audio?.state !== 'running') return;
-  for (const { at, pitch, length } of [
-    { at: 0, pitch: 3200, length: 0.04 },
-    { at: 0.09, pitch: 1800, length: 0.07 },
-  ]) {
-    const size = Math.round(audio.sampleRate * length);
-    const buffer = audio.createBuffer(1, size, audio.sampleRate);
-    const samples = buffer.getChannelData(0);
-    for (let i = 0; i < size; i++) {
-      samples[i] = (Math.random() * 2 - 1) * (1 - i / size) ** 3;
-    }
-    const noise = new AudioBufferSourceNode(audio, { buffer });
-    const tone = new BiquadFilterNode(audio, {
-      type: 'bandpass',
-      frequency: pitch,
-      Q: 0.8,
-    });
-    noise.connect(tone).connect(audio.destination);
-    noise.start(audio.currentTime + at);
+  if (!shutter) {
+    const samples = shutterSamples(audio.sampleRate);
+    shutter = audio.createBuffer(1, samples.length, audio.sampleRate);
+    shutter.copyToChannel(samples, 0);
   }
+  const source = new AudioBufferSourceNode(audio, { buffer: shutter });
+  source.connect(audio.destination);
+  source.start();
 }
 
 /**

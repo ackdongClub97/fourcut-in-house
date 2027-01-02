@@ -20,8 +20,11 @@ import { App } from 'supertest/types.js';
 
 process.env.DB_NAME = 'fourcut_test'; // 개발용 DB는 건드리지 않는다
 // 실제로 접속하지 않는 시험용 주소와 값
+process.env.STUN_URLS = 'stun:stun.test:3478';
 process.env.TURN_URLS = 'turn:turn.test:3478';
 process.env.TURN_SECRET = 'test-only';
+process.env.CLOUDFLARE_TURN_KEY_ID = '';
+process.env.CLOUDFLARE_TURN_API_TOKEN = '';
 const storageRoot = mkdtempSync(joinPath(tmpdir(), 'fourcut-test-'));
 process.env.STORAGE_ROOT = storageRoot;
 const { AppModule } = await import('../src/app.module.js');
@@ -1119,6 +1122,32 @@ describe('방', () => {
         await post(start, token, { frameId: 1 }).expect(200);
       });
 
+      it('떠난 친구의 자리는 1분 뒤 비우고, 접속한 친구와 방장은 그대로 둔다', async () => {
+        const { code } = await create();
+        const here = call(code, (await join(code)).token, 'here');
+        await vi.waitFor(() => expect(ids(here.got.peers)).toEqual(['here']));
+        const gone = await join(code);
+        const rooms = app.get(RoomService);
+        const now = Date.now();
+        const count = async () =>
+          ((await get(code)).body as { joinedCount: number }).joinedCount;
+        await rooms.removeMissingGuests(now);
+        await rooms.removeMissingGuests(now + 59_000);
+        expect(await count()).toBe(3);
+        await rooms.removeMissingGuests(now + 61_000);
+        expect(await count()).toBe(2);
+        await post(`/rooms/${code}/leave`, gone.token).expect(401);
+        // 빈자리에 다른 친구가 들어올 수 있다.
+        expect((await join(code)).slotNo).toBe(3);
+
+        // 입장을 마감한 뒤에는 끊겨 있어도 내보내지 않는다.
+        here.socket.close();
+        await setStatus(code, 'SELECTING');
+        await rooms.removeMissingGuests(now + 62_000);
+        await rooms.removeMissingGuests(now + 200_000);
+        expect(await count()).toBe(3);
+      });
+
       it('TURN 접속 정보는 참가자에게만, 시간이 정해진 값으로 준다', async () => {
         const { code, token } = await create();
         const ask = (by: string) =>
@@ -1129,7 +1158,7 @@ describe('방', () => {
         const { body } = (await ask(token).expect(200)) as {
           body: { iceServers: { username: string; credential: string }[] };
         };
-        const [turn] = body.iceServers;
+        const [, turn] = body.iceServers;
         const seconds = Number(turn.username.split(':')[0]) - Date.now() / 1000;
         expect(seconds).toBeGreaterThan(0);
         expect(seconds).toBeLessThanOrEqual(3 * 3600);

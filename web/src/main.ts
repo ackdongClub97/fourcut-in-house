@@ -15,7 +15,7 @@ import { showFramePicker } from './frame-picker';
 import { syncedClock } from './clock';
 import type { Clock } from './clock';
 import { FRAMES } from './frames';
-import { connectRoom } from './live';
+import { checkConnection, connectRoom } from './live';
 import { PickTimer } from './pick-timer';
 import { Picking } from './picking';
 import { Shooting, cellRatio } from './shooting';
@@ -59,8 +59,15 @@ const loadMe = (roomCode: string) =>
   JSON.parse(localStorage.getItem(storageKey(roomCode)) ?? 'null') as Me | null;
 
 const HOST_SLOT = 1;
+/** 방장의 다른 창이 대답하기를 기다리는 시간 */
+const HOST_REPLY_MS = 300;
+const isPhone = matchMedia('(pointer: coarse)').matches;
 /** 나갈 때 남은 사진을 올리며 기다리는 가장 긴 시간 */
 const FLUSH_MS = 3000;
+/** 다른 앱에서 돌아온 뒤 휴대폰이 카메라를 스스로 다시 켜기를 기다리는 시간 */
+const WAKE_MS = 1000;
+/** 돌아온 지 이보다 오래됐으면, 카메라가 꺼진 것은 다른 이유다. */
+const JUST_BACK_MS = 3000;
 /** 촬영을 시작한 뒤의 상태. 이때 방장이 나가면 서버가 방을 바로 만료시킨다. */
 const CLOSED_BY_HOST = [
   'SHOOTING',
@@ -115,6 +122,35 @@ const goHome = () => location.assign('/');
 const inviteLink = (roomCode: string) =>
   `${location.origin}/?room=${encodeURIComponent(roomCode)}&invite=1`;
 
+/** 방장 창은 같은 브라우저의 다른 창에 자기가 열려 있다고 대답한다. */
+function answerAsHost(roomCode: string) {
+  const channel = new BroadcastChannel(`host:${roomCode}`);
+  channel.onmessage = ({ data }) => {
+    if (data === 'anyone?') channel.postMessage('here');
+  };
+}
+
+function isHostOpen(roomCode: string): Promise<boolean> {
+  const channel = new BroadcastChannel(`host:${roomCode}`);
+  return new Promise<boolean>((resolve) => {
+    channel.onmessage = ({ data }) => data === 'here' && resolve(true);
+    channel.postMessage('anyone?');
+    setTimeout(() => resolve(false), HOST_REPLY_MS);
+  }).finally(() => channel.close());
+}
+
+/**
+ * 방장이 자기가 보낸 초대 링크를 눌러 돌아오면 친구가 아니라 방장으로 잇는다.
+ * 컴퓨터에서 방장 창을 열어 둔 채 다른 창으로 열면 친구로 들어간다.
+ */
+async function returnAsHost(roomCode: string) {
+  const isInvite = new URLSearchParams(location.search).has('invite');
+  if (!isInvite || !localStorage.getItem(`room:${roomCode}`)) return;
+  // 휴대폰은 혼자 쓰고, 뒤에 가려진 창도 살아 있을 때가 있어 창을 확인하지 않는다.
+  if (!isPhone && (loadMe(roomCode) || (await isHostOpen(roomCode)))) return;
+  history.replaceState(null, '', `/?room=${encodeURIComponent(roomCode)}`);
+}
+
 /** 버튼이 하는 일을 정하고, 처리 중에는 다시 누르지 못하게 한다. */
 function onClick(button: HTMLButtonElement, work: () => Promise<void> | void) {
   button.hidden = false;
@@ -136,6 +172,8 @@ function onClick(button: HTMLButtonElement, work: () => Promise<void> | void) {
 
 let myStream: MediaStream | undefined;
 let opening: Promise<void> | undefined;
+/** 이 화면으로 마지막에 돌아온 시각 */
+let backAt = -Infinity;
 let call: Call | undefined;
 let clock: Clock | undefined;
 let shooting: Shooting | undefined;
@@ -151,6 +189,8 @@ const roomOpen = new AbortController();
 let micOn = true;
 /** 촬영이 끝나 목소리만 쓴다. */
 let voiceOnly = false;
+/** 오래 끊겨 있어 서버가 자리를 비웠다. */
+let lostSeat = false;
 
 /** 카메라와 마이크를 켜고 내 모습을 보여 준다. 이미 켜져 있으면 그대로 쓴다. */
 function startCamera(): Promise<void> {
@@ -178,8 +218,45 @@ async function showMyCamera() {
       error.textContent = voiceOnly
         ? '통화가 꺼졌어요. 다시 켜 주세요.'
         : '카메라가 꺼졌어요. 다시 켜 주세요.';
+      // 돌아온 뒤에야 꺼졌다고 알려 주는 휴대폰도 있다.
+      if (performance.now() - backAt < JUST_BACK_MS) void reopenCamera();
     });
   }
+}
+
+/** 버튼을 누르지 않아도 카메라를 다시 켠다. 켜지 못하면 버튼이 남는다. */
+async function reopenCamera() {
+  // 방 밖이거나, 나갔거나, 통화가 다른 창으로 옮겨 갔으면 켜지 않는다.
+  if (!call || document.hidden) return;
+  error.textContent = '';
+  try {
+    await startCamera();
+  } catch (e) {
+    if (!call) return;
+    askCamera();
+    error.textContent = e instanceof CameraError ? e.message : '';
+  }
+  // 권한을 묻는 사이에 방이 닫혔거나 다른 창으로 옮겨 갔다.
+  if (!call) stopCamera();
+}
+
+/** 링크를 보내러 다른 앱에 다녀오면 휴대폰이 카메라와 화면을 멈춘다. 돌아왔을 때 되살린다. */
+async function comeBack() {
+  if (document.hidden || !call) return;
+  backAt = performance.now();
+  prepareShutterSound();
+  if (live) void checkConnection(live);
+  call.resume();
+  const stream = myStream;
+  if (stream) {
+    void myVideo.play().catch(() => undefined);
+    const stuck = () =>
+      stream.getTracks().some((t) => t.muted || t.readyState === 'ended');
+    if (stuck()) await new Promise((resolve) => setTimeout(resolve, WAKE_MS));
+    if (document.hidden || myStream !== stream || !stuck()) return;
+    stopCamera();
+  }
+  await reopenCamera();
 }
 
 function stopCamera() {
@@ -318,6 +395,10 @@ function showRoom(room: Room) {
   if (!me) {
     privacy.hidden = false;
     primary.textContent = '카메라 켜고 입장하기';
+    if (lostSeat) {
+      message.textContent = '오래 떨어져 있어 자리가 비었어요.';
+      detail.textContent = '아직 들어올 수 있어요. 다시 입장해 주세요.';
+    }
     onClick(primary, async () => {
       const joined = await withCamera(() => joinRoom(room.code)).catch(
         async (e: unknown) => {
@@ -327,6 +408,7 @@ function showRoom(room: Room) {
           throw e;
         },
       );
+      lostSeat = false;
       saveMe(room.code, joined);
       showRoom(joined);
       listen(room.code, joined);
@@ -540,6 +622,7 @@ function showResult(room: Room) {
 
 /** 참가자는 방이 바뀔 때마다 서버가 보내는 상태로 화면을 바꾼다. */
 function listen(roomCode: string, me: Me) {
+  if (me.slotNo === HOST_SLOT && !live) answerAsHost(roomCode);
   live?.close();
   live = connectRoom(roomCode, me.token, {
     onRoom: showRoom,
@@ -550,6 +633,7 @@ function listen(roomCode: string, me: Me) {
     onLost: () => (error.textContent = UNSTABLE),
     onDenied: () => {
       endCall();
+      lostSeat = true;
       localStorage.removeItem(storageKey(roomCode));
       void openRoom(roomCode);
     },
@@ -587,6 +671,7 @@ async function openRoom(roomCode: string) {
   }
 }
 
+document.addEventListener('visibilitychange', comeBack);
 document.addEventListener('click', prepareShutterSound);
-if (code) void openRoom(code);
+if (code) void returnAsHost(code).then(() => openRoom(code));
 else showHome();

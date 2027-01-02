@@ -58,6 +58,8 @@ class Tile {
 
   add(track: MediaStreamTrack) {
     this.stream.addTrack(track);
+    // 빈 화면에 나중에 더한 영상을 Safari가 놓치지 않도록 다시 넣는다.
+    this.video.srcObject = this.stream;
     void this.play();
   }
 
@@ -248,6 +250,11 @@ export class Call {
 
   /** 막혔던 소리를 켠다. 버튼을 누른 순간에 불러야 한다. */
   enableSound() {
+    this.resume();
+  }
+
+  /** 다른 앱에 다녀오면 휴대폰이 친구 화면을 멈춰 둔다. 다시 재생한다. */
+  resume() {
     this.options.onSoundBlocked(false);
     for (const { tile } of this.links.values()) void tile.play();
   }

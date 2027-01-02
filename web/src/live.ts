@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
 import type { Room } from './api';
 
 interface Handlers {
@@ -9,6 +10,22 @@ interface Handlers {
   onLost: () => void;
   /** 더는 이 방의 참가자가 아니다. 다시 연결하지 않는다. */
   onDenied: () => void;
+}
+
+const CHECK_MS = 2000;
+
+/**
+ * 다른 앱에 다녀온 사이 끊긴 연결은 브라우저가 한참 뒤에야 알아챈다.
+ * 서버가 바로 대답하지 않으면 끊고 새로 연결한다.
+ */
+export async function checkConnection(socket: Socket) {
+  if (!socket.connected) return;
+  const { id } = socket;
+  try {
+    await socket.timeout(CHECK_MS).emitWithAck('time:sync');
+  } catch {
+    if (socket.id === id) socket.io.engine.close();
+  }
 }
 
 /** 방의 실시간 알림을 받는다. */

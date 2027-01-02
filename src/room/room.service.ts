@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Interval } from '@nestjs/schedule';
 import { createHash, randomBytes } from 'node:crypto';
 import type {
   Pool,
@@ -27,6 +28,8 @@ import {
 } from './shooting.service.js';
 
 const MAX_PARTICIPANTS = 3;
+/** 입장을 마감하기 전에 친구의 연결이 이만큼 끊겨 있으면 떠난 것으로 본다. */
+const GUEST_MISSING_MS = 60_000;
 /** 이 상태가 지나면 촬영이 끝난 것이므로 초대 링크도 만료된다. */
 const BEFORE_SHOOTING_ENDS = ['WAITING', 'SELECTING', 'SHOOTING', 'PAUSED'];
 
@@ -56,6 +59,9 @@ const hash = (token: string) =>
 
 @Injectable()
 export class RoomService {
+  /** 끊긴 친구와, 끊긴 것을 처음 안 시각. 서버를 다시 켜면 처음부터 다시 기다린다. */
+  private missing = new Map<number, number>();
+
   constructor(
     @Inject(DB_POOL) private readonly pool: Pool,
     @Inject(RoomExpiryService) private readonly expiry: RoomExpiryService,
@@ -242,6 +248,33 @@ export class RoomService {
     return this.changed(code);
   }
 
+  /**
+   * 나가기를 누르지 않고 떠난 친구의 자리를 비운다. 그대로 두면 인원이 실제보다 많아져
+   * 다른 친구가 들어오지 못하고, 네컷에도 빈칸이 생긴다.
+   * 마감한 뒤에는 다시 들어올 수 없으므로 잠깐 끊긴 사람을 내보내지 않는다.
+   */
+  @Interval(5_000)
+  async removeMissingGuests(now = Date.now()): Promise<void> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT r.id AS room_id, r.code, p.id
+         FROM room r JOIN participant p ON p.room_id = r.id
+        WHERE r.status = 'WAITING' AND p.is_host = 0`,
+    );
+    const before = this.missing;
+    this.missing = new Map();
+    for (const row of rows) {
+      const id = row.id as number;
+      if (this.calls.get(id)) continue;
+      const since = before.get(id) ?? now;
+      if (now - since < GUEST_MISSING_MS) {
+        this.missing.set(id, since);
+        continue;
+      }
+      await this.releaseSlot(row.room_id as number, id, ['WAITING']);
+      this.events.emit(ROOM_CHANGED, row.code as string);
+    }
+  }
+
   /** 촬영을 시작한 뒤에 친구가 나가면 사진과 자리는 남겨 두고, 더는 기다리지 않는다. */
   private async leaveAfterStart(participantId: number) {
     await this.pool.execute(
@@ -252,15 +285,18 @@ export class RoomService {
   }
 
   /** 촬영 전에 손님이 나가면 자리를 비운다. 입장 마감 전이면 다른 친구가 들어올 수 있다. */
-  private async releaseSlot(roomId: number, participantId: number) {
+  private async releaseSlot(
+    roomId: number,
+    participantId: number,
+    statuses = ['WAITING', 'SELECTING'],
+  ) {
     const removed = await this.transaction(async (conn) => {
       // 입장과 같은 순서(방 → 참가자)로 잠가야 교착 상태를 피한다.
       const [rooms] = await conn.execute<RowDataPacket[]>(
-        `SELECT id FROM room
-          WHERE id = ? AND status IN ('WAITING', 'SELECTING') FOR UPDATE`,
+        'SELECT status FROM room WHERE id = ? FOR UPDATE',
         [roomId],
       );
-      if (rooms.length === 0) return false;
+      if (!statuses.includes(rooms[0]?.status as string)) return false;
       const [deleted] = await conn.execute<ResultSetHeader>(
         'DELETE FROM participant WHERE id = ?',
         [participantId],

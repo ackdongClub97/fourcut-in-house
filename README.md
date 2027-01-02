@@ -41,7 +41,7 @@ npm run web                   # 화면 http://localhost:5173 (다른 터미널�
 
 **혼자 시험하기:** 방장 창에서 **초대 링크 복사**를 누르고, 새 창에 붙여 넣으면 친구로 들어갑니다. 주소창의 주소를 복사하면 방장 자신의 창이 하나 더 열립니다. 세 번째 사람은 시크릿 창에서 같은 링크를 엽니다. 한 컴퓨터에서 소리가 울리면 한쪽의 마이크를 끕니다.
 
-**통화 연결:** 기본 설정으로는 같은 네트워크 안에서만 연결됩니다. 다른 네트워크의 친구와 통화하려면 `.env`의 `STUN_URLS`, `TURN_URLS`, `TURN_SECRET`을 채웁니다. TURN 서버는 coturn의 `use-auth-secret` 방식을 씁니다.
+**통화 연결:** 기본 설정으로는 같은 네트워크 안에서만 연결됩니다. 다른 네트워크의 친구와 통화하려면 `.env`의 `STUN_URLS`, `TURN_URLS`, `TURN_SECRET`을 채웁니다. 예: `STUN_URLS=stun:stun.cloudflare.com:3478`. STUN만으로 이어지지 않는 네트워크도 있어 TURN 서버가 필요할 수 있습니다. 가장 쉬운 방법은 Cloudflare TURN입니다. 대시보드의 Realtime > TURN Server에서 키를 만들어 `CLOUDFLARE_TURN_KEY_ID`와 `CLOUDFLARE_TURN_API_TOKEN`을 채우고 서버를 다시 시작합니다. 아이디와 비밀번호가 고정된 서버(ExpressTURN 무료 등)는 `TURN_URLS`, `TURN_USERNAME`, `TURN_PASSWORD`를 채웁니다. 참가자가 비밀번호를 볼 수 있으므로 시험할 때만 씁니다. 직접 운영하는 TURN 서버는 coturn의 `use-auth-secret` 방식을 씁니다.
 
 **컷 고르기와 꾸미기:** 촬영하지 않고 화면만 보려면 `http://localhost:5173/preview.html`을 엽니다. 개발용이라 배포에는 들어가지 않습니다.
 

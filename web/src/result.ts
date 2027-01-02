@@ -40,20 +40,24 @@ function fileName(extension: string) {
   return `네컷-${date}.${extension}`;
 }
 
-async function save(file: File, url: string) {
+/** 공유 창을 열었으면 true. 파일로 내려받았으면 false. */
+async function save({ file, url }: Result): Promise<boolean> {
   if (isApple && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
-      return;
+      return true;
     } catch (error) {
       // 공유 창을 그냥 닫은 것이다.
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (error instanceof DOMException && error.name === 'AbortError')
+        return true;
+      // 버튼을 누른 지 오래되면 공유 창을 열 수 없다. 파일로 내려받는다.
     }
   }
   const link = document.createElement('a');
   link.href = url;
   link.download = file.name;
   link.click();
+  return false;
 }
 
 /** idle이면 아직 없다. 저장을 누르면 그때 만든다. */
@@ -71,11 +75,11 @@ interface Result {
   url: string;
 }
 
-function saveButton(text: string, { file, url }: Result) {
+function saveButton(text: string, result: Result) {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = text;
-  button.onclick = () => void save(file, url);
+  button.onclick = () => void save(result);
   return button;
 }
 
@@ -160,7 +164,7 @@ export class ResultView {
       this.waiting = true;
       button.disabled = true;
       button.textContent = '영상을 만들고 있어요';
-      status.textContent = '다 되면 저장할 수 있어요. 잠시만 기다려 주세요.';
+      status.textContent = '다 되면 저절로 저장돼요. 잠시만 기다려 주세요.';
       try {
         await this.video.request();
       } catch (error) {
@@ -194,16 +198,14 @@ export class ResultView {
     }
     if (this.closed) return;
     const result = this.keep(blob, 'video/mp4', 'mp4');
-    // 아이폰의 공유 창은 버튼을 누른 순간에만 열 수 있어 한 번 더 누르게 한다.
-    this.videoBox.replaceChildren(
-      saveButton('영상 저장하기', result),
-      notice(
-        isApple
-          ? '영상이 완성됐어요. 한 번 더 눌러 저장해 주세요.'
-          : '영상을 저장했어요. 저장되지 않았으면 다시 눌러 주세요.',
-      ),
-    );
-    if (!isApple) await save(result.file, result.url);
+    const status = notice('영상이 완성됐어요.');
+    this.videoBox.replaceChildren(saveButton('영상 저장하기', result), status);
+    const shared = await save(result);
+    status.textContent = shared
+      ? '저장하지 못했으면 다시 눌러 주세요.'
+      : isApple
+        ? '다운로드를 누르면 파일 앱에 저장돼요. 사진 앱에 넣으려면 위 버튼을 눌러 주세요.'
+        : '영상을 저장했어요. 저장되지 않았으면 다시 눌러 주세요.';
   }
 
   private keep(blob: Blob, type: string, extension: string): Result {
