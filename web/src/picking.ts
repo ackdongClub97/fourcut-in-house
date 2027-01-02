@@ -8,10 +8,11 @@ import {
 } from './api';
 import type { Pick } from './api';
 import { ORIGINAL } from './background';
-import { finalStrip, showCutPicker } from './cut-picker';
+import { showCutPicker } from './cut-picker';
 import type { PickState } from './cut-picker';
 import { FRAMES } from './frames';
 import type { Cut, Photo } from './frames';
+import { showResult } from './result';
 import { retrying } from './uploads';
 
 const SHOTS = 8;
@@ -34,6 +35,7 @@ export class Picking {
   /** 가장 최근에 받은 상태만 그린다. 배경 사진을 받는 동안 더 새로운 것이 올 수 있다. */
   private turn = 0;
   private finished = false;
+  private closeResult: (() => void) | undefined;
   private unsent: Pick | undefined;
   private sending = false;
 
@@ -53,7 +55,9 @@ export class Picking {
     if (confirmed && state) {
       this.finished = true;
       this.picker?.destroy();
-      root.replaceChildren(finalStrip(cuts, this.frame, state));
+      // 배경 사진을 받지 못했으면 state에는 원래 배경이 들어 있다.
+      const missing = pick?.background.type !== state.background.type;
+      this.closeResult = showResult(root, cuts, this.frame, state, missing);
     } else if (this.picker) {
       if (state) this.picker.update(state);
     } else {
@@ -70,6 +74,7 @@ export class Picking {
   destroy() {
     this.turn++;
     this.picker?.destroy();
+    this.closeResult?.();
   }
 
   private get frame() {

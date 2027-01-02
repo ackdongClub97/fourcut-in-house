@@ -56,7 +56,7 @@ function drawBackground(
   }
 }
 
-/** 컷 하나를 그린다. 사람 수만큼 세로로 나눠 나란히 놓는다. */
+/** 컷 하나를 그린다. 사람 수만큼 세로로 나눠 나란히 놓는다. ctx는 이미 scale배로 커져 있어야 한다. */
 export function drawCut(
   ctx: CanvasRenderingContext2D,
   cut: Cut,
@@ -65,6 +65,7 @@ export function drawCut(
   background: Background = ORIGINAL,
   x = 0,
   y = 0,
+  scale = 1,
 ) {
   cut.forEach((photo, i) => {
     const left = Math.round((CELL.width * i) / cut.length);
@@ -75,33 +76,38 @@ export function drawCut(
       return;
     }
     const tile = document.createElement('canvas');
-    tile.width = width;
-    tile.height = CELL.height;
+    tile.width = width * scale;
+    tile.height = CELL.height * scale;
     const tileCtx = tile.getContext('2d')!;
+    tileCtx.scale(scale, scale);
     // 사람을 찾지 못한 사진은 원래 배경 그대로 쓴다.
     const person = background.type === 'original' ? undefined : cutoutOf(photo);
     if (person) drawBackground(tileCtx, background, left);
     drawCover(tileCtx, person ?? photo, width, CELL.height);
-    applyFilter(tile, filter);
-    ctx.drawImage(tile, x + left, y);
+    tileCtx.resetTransform();
+    applyFilter(tile, filter, scale);
+    ctx.drawImage(tile, x + left, y, width, CELL.height);
   });
 }
 
-/** 네컷 전체를 그린다. 아직 고르지 않은 칸은 비워 둔다. */
+/** 네컷 전체를 그린다. 아직 고르지 않은 칸은 비워 둔다. 저장할 사진은 scale로 크게 그린다. */
 export function drawStrip(
   canvas: HTMLCanvasElement,
   cuts: Cut[],
   frame: Frame,
   filter: FilterId,
   background: Background = ORIGINAL,
+  scale = 1,
 ) {
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
+  canvas.width = WIDTH * scale;
+  canvas.height = HEIGHT * scale;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(scale, scale);
   ctx.fillStyle = frame.background;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
   for (let i = 0; i < PICK_COUNT; i++) {
     const y = MARGIN + i * (CELL.height + GAP);
-    drawCut(ctx, cuts[i] ?? [null], frame, filter, background, MARGIN, y);
+    const cut = cuts[i] ?? [null];
+    drawCut(ctx, cut, frame, filter, background, MARGIN, y, scale);
   }
 }

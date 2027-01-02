@@ -66,7 +66,10 @@ function cut(tool: ImageSegmenter, photo: Photo): HTMLCanvasElement | null {
   maskCanvas.width = width;
   maskCanvas.height = height;
   maskCanvas.getContext('2d')!.putImageData(alpha, 0, 0);
-  // 사람인 부분만 남기고 지운다.
+  // 저장할 사진이 흐려지지 않도록 원래 크기에서 사람인 부분만 남긴다.
+  canvas.width = photo.width;
+  canvas.height = photo.height;
+  ctx.drawImage(photo, 0, 0);
   ctx.globalCompositeOperation = 'destination-in';
   ctx.drawImage(maskCanvas, 0, 0, canvas.width, canvas.height);
   return canvas;

@@ -19,8 +19,8 @@ function explain(error: unknown): CameraError {
   return new CameraError('카메라를 켜지 못했어요. 다시 눌러 주세요.');
 }
 
-/** 앞 카메라와 마이크를 켠다. 실패하면 CameraError를 던진다. */
-export async function openCamera(): Promise<MediaStream> {
+/** 앞 카메라와 마이크를 켠다. 촬영이 끝난 뒤에는 마이크만 켠다. 실패하면 CameraError를 던진다. */
+export async function openCamera(voiceOnly: boolean): Promise<MediaStream> {
   // HTTPS가 아니거나 카메라를 막아 둔 앱 안의 브라우저에는 mediaDevices가 없다.
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new CameraError(
@@ -29,7 +29,7 @@ export async function openCamera(): Promise<MediaStream> {
   }
   try {
     return await navigator.mediaDevices.getUserMedia({
-      video: {
+      video: !voiceOnly && {
         facingMode: 'user',
         width: { ideal: 1280 },
         height: { ideal: 720 },

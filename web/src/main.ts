@@ -43,7 +43,14 @@ const leaveDialog = $<HTMLDialogElement>('leave-dialog');
 const closedDialog = $<HTMLDialogElement>('closed-dialog');
 
 const code = new URLSearchParams(location.search).get('room');
-const storageKey = (roomCode: string) => `room:${roomCode}`;
+/**
+ * 초대 링크로 연 창은 방장과 다른 이름으로 저장한다.
+ * 방장과 같은 브라우저에서 열어도 방장이 아니라 친구로 들어간다.
+ */
+const storageKey = (roomCode: string) =>
+  new URLSearchParams(location.search).has('invite')
+    ? `guest:${roomCode}`
+    : `room:${roomCode}`;
 const saveMe = (roomCode: string, { token, slotNo }: Me) =>
   localStorage.setItem(storageKey(roomCode), JSON.stringify({ token, slotNo }));
 const loadMe = (roomCode: string) =>
@@ -59,6 +66,15 @@ const CLOSED_BY_HOST = [
   'PICKING',
   'COMPOSING',
   'COMPLETED',
+];
+
+/** 더 찍을 일이 없어 카메라를 끄고 목소리만 이어 가는 상태 */
+const AFTER_SHOOTING = [
+  'UPLOADING',
+  'PICKING',
+  'COMPOSING',
+  'COMPLETED',
+  'FAILED',
 ];
 
 const STATUS_TEXT: Record<string, string> = {
@@ -91,14 +107,9 @@ const UNSTABLE = '연결이 불안정해요. 다시 시도하고 있어요.';
 
 const goHome = () => location.assign('/');
 
-/** 한 컴퓨터에서 시험할 때 같은 주소를 열면 방장으로 들어가므로, 친구용 주소를 준다. 배포에는 들어가지 않는다. */
-function inviteLink() {
-  const link = new URL(location.href);
-  if (import.meta.env.DEV && link.hostname === 'localhost') {
-    link.hostname = 'guest.localhost';
-  }
-  return link.href;
-}
+/** 친구에게 보내는 주소. 방장이 쓰는 주소와 달라야 한다. */
+const inviteLink = (roomCode: string) =>
+  `${location.origin}/?room=${encodeURIComponent(roomCode)}&invite=1`;
 
 /** 버튼이 하는 일을 정하고, 처리 중에는 다시 누르지 못하게 한다. */
 function onClick(button: HTMLButtonElement, work: () => Promise<void> | void) {
@@ -130,6 +141,8 @@ let pickTimer: PickTimer | undefined;
 /** 방이 닫히거나 나가면 남은 전송을 멈춘다. */
 const roomOpen = new AbortController();
 let micOn = true;
+/** 촬영이 끝나 목소리만 쓴다. */
+let voiceOnly = false;
 
 /** 카메라와 마이크를 켜고 내 모습을 보여 준다. 이미 켜져 있으면 그대로 쓴다. */
 function startCamera(): Promise<void> {
@@ -140,19 +153,23 @@ function startCamera(): Promise<void> {
 }
 
 async function showMyCamera() {
-  const stream = await openCamera();
+  const stream = await openCamera(voiceOnly);
   myStream = stream;
   myVideo.srcObject = stream;
   myTile.hidden = false;
   camera.hidden = true;
   call?.setStream(stream);
+  // 권한을 묻는 사이에 촬영이 끝났을 수 있다.
+  if (voiceOnly) void stopVideo();
   for (const track of stream.getTracks()) {
     // 전화가 오거나 권한을 끄면 카메라가 멈춘다. 다시 켤 수 있게 한다.
     track.addEventListener('ended', () => {
       if (myStream !== stream) return;
       stopCamera();
       askCamera();
-      error.textContent = '카메라가 꺼졌어요. 다시 켜 주세요.';
+      error.textContent = voiceOnly
+        ? '통화가 꺼졌어요. 다시 켜 주세요.'
+        : '카메라가 꺼졌어요. 다시 켜 주세요.';
     });
   }
 }
@@ -164,6 +181,19 @@ function stopCamera() {
   myVideo.srcObject = null;
   myTile.hidden = true;
   call?.setStream(undefined);
+}
+
+/** 마지막 영상까지 저장한 뒤 카메라만 끈다. 마이크는 그대로 둔다. */
+async function stopVideo() {
+  await shooting?.stop();
+  const stream = myStream;
+  const videos = stream?.getVideoTracks() ?? [];
+  if (!stream || !videos.length) return;
+  for (const track of videos) {
+    track.stop();
+    stream.removeTrack(track);
+  }
+  call?.setStream(stream);
 }
 
 function startCall(roomCode: string, me: Me, socket: Socket) {
@@ -203,6 +233,7 @@ function endCall() {
 }
 
 function askCamera() {
+  camera.textContent = voiceOnly ? '통화 다시 켜기' : '카메라 켜기';
   onClick(camera, startCamera);
 }
 
@@ -297,7 +328,9 @@ function showRoom(room: Room) {
 
   const isPicking = ['PICKING', 'COMPOSING'].includes(room.status);
   tiles.classList.toggle('shooting', room.status === 'SHOOTING');
-  tiles.classList.toggle('small', isPicking);
+  voiceOnly = AFTER_SHOOTING.includes(room.status);
+  tiles.classList.toggle('voice', voiceOnly);
+  if (voiceOnly) void stopVideo();
   if (room.status === 'SHOOTING') showShooting(room, me);
   else void shooting?.stop();
   if (room.status === 'UPLOADING') void finishShooting(room, me);
@@ -310,7 +343,7 @@ function showRoom(room: Room) {
   if (!primary.hidden) {
     primary.textContent = '초대 링크 복사';
     onClick(primary, async () => {
-      await navigator.clipboard.writeText(inviteLink());
+      await navigator.clipboard.writeText(inviteLink(room.code));
       detail.textContent = '링크를 복사했어요. 친구에게 보내 주세요.';
     });
   }
@@ -366,8 +399,15 @@ async function finishShooting(room: Room, me: Me) {
 function showPicking(room: Room, me: Me) {
   const isHost = me.slotNo === HOST_SLOT;
   const confirmed = room.status === 'COMPOSING';
-  if (confirmed) detail.textContent = '내려받기는 아직 준비 중이에요.';
-  else if (room.joinedCount === 1) {
+  if (confirmed) {
+    const notice =
+      room.joinedCount === 1
+        ? '나가면 다시 받을 수 없으니 먼저 저장해 주세요.'
+        : isHost
+          ? '나가면 방이 닫혀요. 친구도 저장했는지 확인해 주세요.'
+          : '방장이 나가면 방이 닫혀요. 먼저 저장해 주세요.';
+    detail.textContent = `${notice} 영상은 아직 준비 중이에요.`;
+  } else if (room.joinedCount === 1) {
     detail.textContent = `고른 순서대로 네컷에 들어가요. ${TIME_UP}`;
   } else {
     detail.textContent = isHost

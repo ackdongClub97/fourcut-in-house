@@ -153,11 +153,39 @@ dialog p {
 #countdown.picking strong {
   font-size: 28px;
 }
-/* 고르는 동안에는 사진이 잘 보이도록 얼굴을 작게 보여 준다. */
-#call.small figure {
-  max-width: 110px;
+/* 촬영이 끝나면 카메라를 끄고, 통화 중인 사람의 이름만 보여 준다. */
+#call.voice figure {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 6px;
+  max-width: none;
+  aspect-ratio: auto;
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  color: #222;
+  background: #eee;
 }
-canvas {
+/* 친구 목소리가 여기서 나오므로 display: none으로 없애지 않는다. */
+#call.voice video {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+#call.voice p,
+#call.voice figcaption {
+  position: static;
+  padding: 0;
+  font-size: inherit;
+  background: none;
+}
+#call.voice p {
+  order: 1;
+  color: #c62828;
+}
+canvas,
+.strip {
   display: block;
   width: 100%;
   height: auto;

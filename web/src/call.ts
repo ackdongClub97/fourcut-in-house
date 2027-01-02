@@ -207,7 +207,7 @@ class Link {
     if (state === 'disconnected' || state === 'failed') {
       this.tile.show('연결이 끊겼어요');
     } else if (!this.connected) this.tile.show('연결하고 있어요');
-    else this.tile.show(this.peer.ready ? '' : '카메라가 꺼져 있어요');
+    else this.tile.show(this.peer.ready ? '' : '통화가 꺼져 있어요');
   }
 }
 

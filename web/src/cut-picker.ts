@@ -34,24 +34,6 @@ const toJpeg = (canvas: HTMLCanvasElement) =>
     ),
   );
 
-/** 확정한 네컷. 배경을 바꿨으면 사람을 오려 낸 뒤 다시 그린다. */
-export function finalStrip(cuts: Cut[], frame: Frame, state: PickState) {
-  const strip = element('canvas', { className: 'strip' });
-  strip.setAttribute('role', 'img');
-  strip.setAttribute('aria-label', '완성된 네컷');
-  const chosen = state.cutNos.map((cutNo) => cuts[cutNo - 1]);
-  const draw = () =>
-    drawStrip(strip, chosen, frame, state.filter, state.background);
-  draw();
-  if (state.background.type !== 'original') {
-    const photos = chosen.flat().filter((photo) => photo !== null);
-    prepareCutouts(photos).then(draw, (error: unknown) => {
-      console.warn('배경을 바꾸지 못했습니다.', error);
-    });
-  }
-  return strip;
-}
-
 let pickerCount = 0;
 
 function element<K extends keyof HTMLElementTagNameMap>(
