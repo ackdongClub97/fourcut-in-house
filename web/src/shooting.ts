@@ -1,5 +1,6 @@
 import type { Clock } from './clock';
 import { CELL } from './frames';
+import { mirrorOf, showShot } from './shot-effect';
 
 /** 한 컷의 결과. 카메라가 꺼져 있었거나 시각을 놓쳤으면 비어 있다. */
 export interface Shot {
@@ -13,7 +14,9 @@ interface Options {
   clock: Clock;
   /** 내 카메라가 나오는 화면. 여기서 사진을 찍는다. */
   video: HTMLVideoElement;
-  /** 남은 시간을 보여 줄 곳 */
+  /** 모두의 화면. 찍힌 컷을 이 위에 보여 준다. */
+  tiles: HTMLElement;
+  /** 모두의 화면 위에서 남은 시간을 보여 줄 곳 */
   countdown: HTMLElement;
   onCaptured: (cutNo: number, capturedAt: number) => void;
   onPhoto: (cutNo: number, photo: Blob) => void;
@@ -21,9 +24,10 @@ interface Options {
 
 const TICK_MS = 100;
 const BIG_FROM_SECONDS = 5;
-const FLASH_MS = 600;
 /** 이보다 늦었으면 모두와 다른 순간이므로 찍지 않고 다음 컷으로 간다. */
 const MAX_LATE_MS = 500;
+/** 네컷 영상에는 찍기 전 5초만 들어간다. 녹화를 준비하는 시간을 더해 조금 일찍 시작한다. */
+const CLIP_LEAD_MS = 7000;
 const CLIP_BITS_PER_SECOND = 2_500_000;
 const CLIP_TYPES = [
   'video/mp4;codecs=avc1.42E01E',
@@ -71,11 +75,11 @@ class Clip {
 }
 
 /**
- * 정해진 시각마다 사진을 찍고, 그 전 20초를 녹화한다.
+ * 정해진 시각마다 사진을 찍고, 그 직전을 녹화한다.
  * 시각을 모두 받아 두고 움직이므로 인터넷이 끊겨도 계속 찍는다.
  */
 export class Shooting {
-  /** 찍은 순서대로. 영상은 아직 이 기기에만 있다. */
+  /** 찍은 순서대로. 영상은 촬영이 끝난 뒤에 올린다. */
   readonly shots: Shot[];
   private readonly timer: number;
   private shutter = 0;
@@ -83,7 +87,8 @@ export class Shooting {
   private next = -1;
   private clip: Clip | undefined;
   private wakeLock: WakeLockSentinel | undefined;
-  private flashUntil = 0;
+  /** 찍힌 컷을 보여 주는 중이면, 그것을 치우는 함수 */
+  private clearShot: (() => void) | undefined;
   private stopped = false;
   private warmedUp = false;
   private readonly saving: Promise<void>[] = [];
@@ -95,8 +100,7 @@ export class Shooting {
     window.addEventListener('popstate', this.stayHere);
     document.addEventListener('visibilitychange', this.keepAwake);
     history.pushState(null, '');
-    options.countdown.hidden = false;
-    this.keepAwake();
+    void this.keepAwake();
     this.tick();
   }
 
@@ -111,6 +115,7 @@ export class Shooting {
       document.removeEventListener('visibilitychange', this.keepAwake);
       void this.wakeLock?.release().catch(() => undefined);
       void this.clip?.stop();
+      this.clearShot?.();
       this.options.countdown.hidden = true;
     }
     await Promise.all(this.saving);
@@ -151,12 +156,21 @@ export class Shooting {
     this.schedule(index + 1);
     if (!photo) return;
     this.record();
-    this.flashUntil = clock.now() + FLASH_MS;
+    this.clearShot?.();
+    this.clearShot = showShot(
+      this.options.tiles,
+      this.options.video,
+      photo.canvas,
+      () => {
+        this.clearShot = undefined;
+        this.show();
+      },
+    );
     this.show();
     onCaptured(index + 1, Math.round(capturedAt));
     this.saving.push(
       (async () => {
-        const taken = await photo;
+        const taken = await photo.blob;
         this.shots[index].photo = taken;
         if (taken) this.options.onPhoto(index + 1, taken);
         this.shots[index].clip = await clip;
@@ -164,20 +178,14 @@ export class Shooting {
     );
   }
 
+  /** 찍을 때 보던 거울 모습 그대로 저장한다. */
   private takePhoto() {
-    const { video } = this.options;
-    if (!this.track() || video.readyState < video.HAVE_CURRENT_DATA) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d')!;
-    // 찍을 때 보던 거울 모습 그대로 저장한다.
-    ctx.translate(canvas.width, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(video, 0, 0);
-    return new Promise<Blob | undefined>((resolve) =>
-      canvas.toBlob((blob) => resolve(blob ?? undefined), 'image/jpeg', 0.92),
+    const canvas = this.track() && mirrorOf(this.options.video);
+    if (!canvas) return;
+    const blob = new Promise<Blob | undefined>((resolve) =>
+      canvas.toBlob((data) => resolve(data ?? undefined), 'image/jpeg', 0.92),
     );
+    return { canvas, blob };
   }
 
   private track() {
@@ -185,9 +193,11 @@ export class Shooting {
     return stream?.getVideoTracks().find((t) => t.readyState === 'live');
   }
 
-  /** 녹화가 멈춰 있으면 다시 시작한다. 카메라를 다시 켰을 때도 여기서 이어진다. */
+  /** 찍을 시각이 다가오면 녹화한다. 녹화가 멈춰 있으면 다시 시작한다. 카메라를 다시 켰을 때도 여기서 이어진다. */
   private record() {
-    if (this.stopped || this.next >= this.options.times.length) return;
+    const { clock, times } = this.options;
+    if (this.stopped || this.next >= times.length) return;
+    if (times[this.next] - clock.now() > CLIP_LEAD_MS) return;
     const track = this.track();
     if (this.clip?.recording && this.clip.track === track) return;
     void this.clip?.stop();
@@ -201,26 +211,25 @@ export class Shooting {
     }
   }
 
+  /** 평소에는 위쪽에 작게, 마지막 5초에는 가운데에 크게 보여 준다. 찍힌 컷은 가리지 않는다. */
   private show() {
     const { clock, times, countdown } = this.options;
-    const now = clock.now();
     const total = times.length;
-    const flash = now < this.flashUntil;
-    const seconds =
-      this.next < total ? Math.ceil((times[this.next] - now) / 1000) : 0;
-    const cut = document.createElement('span');
-    cut.textContent = `${Math.min(this.next + 1, total)}/${total}번째 컷`;
-    const left = document.createElement('strong');
-    left.textContent = flash
-      ? '찰칵!'
-      : this.next < total
-        ? `${Math.max(seconds, 0)}`
-        : '끝!';
-    countdown.classList.toggle(
-      'big',
-      flash || this.next >= total || seconds <= BIG_FROM_SECONDS,
-    );
-    countdown.replaceChildren(cut, left);
+    countdown.hidden = !!this.clearShot || this.next === -1;
+    if (countdown.hidden) return;
+    const done = this.next >= total;
+    const seconds = done
+      ? 0
+      : Math.max(0, Math.ceil((times[this.next] - clock.now()) / 1000));
+    const soon = !done && seconds <= BIG_FROM_SECONDS;
+    const order = `${Math.min(this.next + 1, total)}/${total}`;
+    const [small, big] = countdown.children;
+    small.textContent = done
+      ? '촬영 끝!'
+      : soon
+        ? order
+        : `${order} · ${seconds}초`;
+    big.textContent = soon ? `${seconds}` : '';
   }
 
   private readonly askBeforeLeaving = (event: BeforeUnloadEvent) =>

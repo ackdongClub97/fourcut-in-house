@@ -24,7 +24,7 @@ export class PickTimer {
   stop() {
     clearInterval(this.timer);
     this.options.countdown.hidden = true;
-    this.options.countdown.classList.remove('picking', 'big');
+    this.options.countdown.classList.remove('big');
   }
 
   private tick() {
@@ -35,7 +35,6 @@ export class PickTimer {
     label.textContent = seconds > 0 ? '고르고 꾸미는 시간' : '시간이 끝났어요';
     const left = document.createElement('strong');
     left.textContent = `${seconds}`;
-    countdown.classList.add('picking');
     countdown.classList.toggle('big', seconds <= HURRY_SECONDS);
     countdown.replaceChildren(label, left);
     countdown.hidden = false;

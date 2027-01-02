@@ -71,6 +71,7 @@ dialog p {
   margin: 0 0 8px;
 }
 #call {
+  position: relative;
   display: flex;
   justify-content: center;
   gap: 8px;
@@ -125,12 +126,66 @@ dialog p {
   aspect-ratio: var(--cell);
   border-radius: 0;
 }
+/* 찍힌 컷을 영상 위에 그대로 덮는다. */
+#call canvas {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  object-fit: cover;
+}
+#shot-countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+#shot-countdown span {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  padding: 2px 12px;
+  border-radius: 999px;
+  font-size: 14px;
+  white-space: nowrap;
+  background: rgb(0 0 0 / 50%);
+  transform: translateX(-50%);
+}
+#shot-countdown strong {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 160px;
+  line-height: 1;
+  text-shadow: 0 0 16px rgb(0 0 0 / 60%);
+  opacity: 0.6;
+}
+.flash {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  background: #fff;
+  pointer-events: none;
+  animation: flash ease-out forwards;
+}
+@keyframes flash {
+  to {
+    opacity: 0;
+  }
+}
+/* 사진을 보느라 화면을 내려도 고르는 시간이 보이게 한다. */
 #countdown {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 72px;
+  height: 48px;
   color: #666;
+  background: #fff;
 }
 #countdown strong {
   font-size: 28px;
@@ -138,20 +193,7 @@ dialog p {
   color: #222;
 }
 #countdown.big strong {
-  font-size: 64px;
-  line-height: 1;
   color: #c62828;
-}
-/* 사진을 보느라 화면을 내려도 남은 시간이 보이게 한다. */
-#countdown.picking {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 48px;
-  background: #fff;
-}
-#countdown.picking strong {
-  font-size: 28px;
 }
 /* 촬영이 끝나면 카메라를 끄고, 통화 중인 사람의 이름만 보여 준다. */
 #call.voice figure {

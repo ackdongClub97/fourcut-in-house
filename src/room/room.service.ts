@@ -39,6 +39,7 @@ interface RoomRow extends RowDataPacket {
   first_shot_at: Date | null;
   pick: Pick | null;
   pick_until: Date | null;
+  video_id: string | null;
   expires_at: Date;
   expired_reason: string | null;
 }
@@ -87,6 +88,8 @@ export class RoomService {
       shotTimes: shotTimes(room.first_shot_at),
       pick: room.pick,
       pickUntil: room.pick_until?.toISOString() ?? null,
+      /** COMPLETED인데 false면 영상을 만들지 못한 것이다. */
+      videoReady: room.video_id !== null,
       expiresAt: room.expires_at.toISOString(),
       expiredReason: room.expired_reason,
     };

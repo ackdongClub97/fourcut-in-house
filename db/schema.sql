@@ -19,6 +19,12 @@ CREATE TABLE room (
   background_id VARCHAR(16) NULL,
   -- 고르기와 꾸미기를 마쳐야 하는 시각. 지나면 서버가 확정한다.
   pick_until DATETIME(3) NULL,
+  -- 누군가 영상 저장을 처음 누른 시각. 이때부터 만든다.
+  video_requested_at DATETIME(3) NULL,
+  -- 영상을 만드는 중이면 locked_until이 미래다. 서버가 꺼지면 그 시각 뒤에 다시 만든다.
+  video_attempts INT NOT NULL DEFAULT 0,
+  video_locked_until DATETIME(3) NULL,
+  video_id VARCHAR(16) NULL,
   files_deleted_at DATETIME(3) NULL,
   INDEX idx_room_expiry (expires_at)
 );
@@ -33,6 +39,8 @@ CREATE TABLE participant (
   left_at DATETIME(3) NULL,
   -- 찍은 사진을 모두 올린 시각
   uploaded_at DATETIME(3) NULL,
+  -- 찍은 영상을 모두 올린 시각
+  clips_at DATETIME(3) NULL,
   UNIQUE KEY uk_room_slot (room_id, slot_no),
   FOREIGN KEY (room_id) REFERENCES room (id) ON DELETE CASCADE
 );
@@ -48,6 +56,14 @@ CREATE TABLE shot (
 
 -- 서버에 올라온 사진
 CREATE TABLE photo (
+  participant_id BIGINT NOT NULL,
+  cut_no INT NOT NULL,
+  PRIMARY KEY (participant_id, cut_no),
+  FOREIGN KEY (participant_id) REFERENCES participant (id) ON DELETE CASCADE
+);
+
+-- 서버에 올라온 영상
+CREATE TABLE clip (
   participant_id BIGINT NOT NULL,
   cut_no INT NOT NULL,
   PRIMARY KEY (participant_id, cut_no),

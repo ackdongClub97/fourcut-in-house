@@ -1,4 +1,10 @@
-import { ApiError, finishUploading, uploadPhoto } from './api';
+import {
+  ApiError,
+  finishClips,
+  finishUploading,
+  uploadClip,
+  uploadPhoto,
+} from './api';
 
 const RETRY_MS = 2000;
 
@@ -18,7 +24,7 @@ export async function retrying<T>(
   }
 }
 
-/** 찍은 사진을 한 장씩 올린다. 통화가 느려지지 않도록 동시에 여러 장을 보내지 않는다. */
+/** 찍은 사진과 영상을 하나씩 올린다. 통화가 느려지지 않도록 동시에 여러 개를 보내지 않는다. */
 export class Uploads {
   private work: Promise<void> = Promise.resolve();
   private finishing: Promise<void> | undefined;
@@ -30,7 +36,7 @@ export class Uploads {
   ) {}
 
   add(cutNo: number, photo: Blob) {
-    this.queue(() => uploadPhoto(this.code, this.token, cutNo, photo));
+    void this.queue(() => uploadPhoto(this.code, this.token, cutNo, photo));
   }
 
   /** 나가기 전에 남은 사진을 마저 올린다. 인터넷이 느리면 정해진 시간까지만 기다린다. */
@@ -47,12 +53,28 @@ export class Uploads {
     return this.finishing;
   }
 
+  /** 사진을 모두 올린 뒤에 부른다. 차례가 됐을 때 필요 없어진 컷은 보내지 않는다. */
+  async sendClips(
+    clips: (Blob | undefined)[],
+    isNeeded: (cutNo: number) => boolean,
+  ) {
+    clips.forEach((clip, i) => {
+      if (!clip) return;
+      void this.queue(async () => {
+        if (isNeeded(i + 1)) {
+          await uploadClip(this.code, this.token, i + 1, clip);
+        }
+      });
+    });
+    await this.queue(() => finishClips(this.code, this.token));
+  }
+
   private queue(work: () => Promise<void>) {
     this.work = this.work
       .then(() => retrying(work, this.signal))
       .catch((error: unknown) => {
         if (!this.signal.aborted) {
-          console.warn('사진을 올리지 못했습니다.', error);
+          console.warn('사진이나 영상을 올리지 못했습니다.', error);
         }
       });
     return this.work;

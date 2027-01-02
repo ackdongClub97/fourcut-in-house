@@ -8,6 +8,7 @@ import { RoomController } from './room.controller.js';
 import { RoomExpiryService } from './room-expiry.service.js';
 import { RoomGateway } from './room.gateway.js';
 import { RoomService } from './room.service.js';
+import { VideoService } from './video.service.js';
 
 @Module({
   controllers: [RoomController, CutsController],
@@ -18,6 +19,7 @@ import { RoomService } from './room.service.js';
     CallPresence,
     ShootingService,
     CutsService,
+    VideoService,
     IceService,
   ],
 })

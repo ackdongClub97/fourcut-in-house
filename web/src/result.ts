@@ -8,7 +8,7 @@ const SAVE_SCALE = 2;
 const BACKGROUND_FAILED =
   '이 기기에서는 배경을 바꾸지 못해 원래 배경으로 나왔어요. 새로고침하면 다시 만들어요.';
 
-/** 아이폰은 공유 창의 "이미지 저장"으로만 사진 앱에 바로 넣을 수 있다. 아이패드는 맥이라고 알려 준다. */
+/** 아이폰은 공유 창의 저장 메뉴로만 사진 앱에 바로 넣을 수 있다. 아이패드는 맥이라고 알려 준다. */
 const isApple =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
@@ -33,11 +33,11 @@ async function makePhoto(cuts: Cut[], frame: Frame, state: PickState) {
   return { blob, backgroundFailed };
 }
 
-function fileName() {
+function fileName(extension: string) {
   const now = new Date();
   const two = (n: number) => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}`;
-  return `네컷-${date}.jpg`;
+  return `네컷-${date}.${extension}`;
 }
 
 async function save(file: File, url: string) {
@@ -56,57 +56,160 @@ async function save(file: File, url: string) {
   link.click();
 }
 
-/**
- * 완성된 네컷과 저장 버튼. 화면에 보이는 사진이 그대로 저장되는 파일이다.
- * 돌려주는 함수로 정리한다.
- */
-export function showResult(
-  root: HTMLElement,
-  cuts: Cut[],
-  frame: Frame,
-  state: PickState,
-  backgroundMissing: boolean,
-) {
-  let url: string | undefined;
-  let closed = false;
-  const status = document.createElement('p');
-  status.className = 'notice';
-  status.setAttribute('role', 'status');
-  status.textContent = '네컷 사진을 만들고 있어요.';
-  root.replaceChildren(status);
+/** idle이면 아직 없다. 저장을 누르면 그때 만든다. */
+export type VideoState = 'idle' | 'ready' | 'failed';
 
-  async function make() {
-    const { blob, backgroundFailed } = await makePhoto(cuts, frame, state);
-    if (closed) return;
-    const file = new File([blob], fileName(), { type: 'image/jpeg' });
-    const photoUrl = URL.createObjectURL(file);
-    url = photoUrl;
-    // 버튼이 막힌 앱 안의 브라우저에서도 길게 눌러 저장할 수 있게 img로 보여 준다.
-    const image = document.createElement('img');
-    image.className = 'strip';
-    image.alt = '완성된 네컷';
-    image.src = photoUrl;
+interface VideoSource {
+  /** 만들어 달라고 한다. 다 되면 setVideo로 알려 준다. */
+  request: () => Promise<void>;
+  get: () => Promise<Blob>;
+}
+
+/** 저장할 파일과 보여 줄 주소. 화면에 보이는 것이 그대로 저장된다. */
+interface Result {
+  file: File;
+  url: string;
+}
+
+function saveButton(text: string, { file, url }: Result) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = text;
+  button.onclick = () => void save(file, url);
+  return button;
+}
+
+function notice(text: string) {
+  const line = document.createElement('p');
+  line.className = 'notice';
+  line.setAttribute('role', 'status');
+  line.textContent = text;
+  return line;
+}
+
+/** 완성된 네컷 사진과 영상. 사진은 이 기기에서 바로 만들고, 영상은 서버가 만든 것을 받는다. */
+export class ResultView {
+  private readonly urls: string[] = [];
+  private readonly videoBox = document.createElement('div');
+  private closed = false;
+  private videoState: VideoState = 'idle';
+  /** 저장을 누르고 영상을 기다리는 중 */
+  private waiting = false;
+
+  constructor(
+    root: HTMLElement,
+    cuts: Cut[],
+    frame: Frame,
+    state: PickState,
+    backgroundMissing: boolean,
+    private readonly video: VideoSource,
+  ) {
+    const photoBox = document.createElement('div');
+    photoBox.append(notice('네컷 사진을 만들고 있어요.'));
+    root.replaceChildren(photoBox, this.videoBox);
+    this.offerVideo();
+    makePhoto(cuts, frame, state)
+      .then(({ blob, backgroundFailed }) => {
+        if (this.closed) return;
+        const result = this.keep(blob, 'image/jpeg', 'jpg');
+        // 버튼이 막힌 앱 안의 브라우저에서도 길게 눌러 저장할 수 있게 img로 보여 준다.
+        const image = document.createElement('img');
+        image.className = 'strip';
+        image.alt = '완성된 네컷';
+        image.src = result.url;
+        photoBox.replaceChildren(
+          image,
+          saveButton('사진 저장하기', result),
+          notice(
+            backgroundFailed || backgroundMissing
+              ? BACKGROUND_FAILED
+              : navigator.maxTouchPoints > 0
+                ? '저장되지 않으면 사진을 길게 눌러 저장해 주세요.'
+                : '',
+          ),
+        );
+      })
+      .catch((error: unknown) => {
+        console.error(error);
+        photoBox.replaceChildren(
+          notice('사진을 만들지 못했어요. 새로고침해 주세요.'),
+        );
+      });
+  }
+
+  /** 방 상태가 바뀔 때마다 부른다. */
+  setVideo(state: VideoState) {
+    if (this.closed || this.videoState === state) return;
+    this.videoState = state;
+    if (state === 'failed') {
+      this.videoBox.replaceChildren(
+        notice('영상은 만들지 못했어요. 사진은 저장할 수 있어요.'),
+      );
+    }
+    if (state === 'ready' && this.waiting) void this.receiveVideo();
+  }
+
+  /** 누르기 전에는 만들지 않는다. 친구가 이미 만들었으면 바로 받는다. */
+  private offerVideo(problem = '') {
+    this.waiting = false;
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = '사진 저장하기';
-    button.onclick = () => void save(file, photoUrl);
-    status.textContent =
-      backgroundFailed || backgroundMissing
-        ? BACKGROUND_FAILED
-        : navigator.maxTouchPoints > 0
-          ? '저장되지 않으면 사진을 길게 눌러 저장해 주세요.'
-          : '';
-    root.replaceChildren(image, button, status);
+    button.textContent = '영상 저장하기';
+    const status = notice(problem);
+    button.onclick = async () => {
+      this.waiting = true;
+      button.disabled = true;
+      button.textContent = '영상을 만들고 있어요';
+      status.textContent = '다 되면 저장할 수 있어요. 잠시만 기다려 주세요.';
+      try {
+        await this.video.request();
+      } catch (error) {
+        if (this.closed) return;
+        console.error(error);
+        this.offerVideo('영상을 만들지 못했어요. 다시 눌러 주세요.');
+        return;
+      }
+      // 이미 만들어 둔 영상이면 새로 알려 주지 않는다.
+      if (this.videoState === 'ready') await this.receiveVideo();
+    };
+    this.videoBox.replaceChildren(button, status);
   }
-  make().catch((error: unknown) => {
-    console.error(error);
-    if (!closed) {
-      status.textContent = '사진을 만들지 못했어요. 새로고침해 주세요.';
-    }
-  });
 
-  return () => {
-    closed = true;
-    if (url) URL.revokeObjectURL(url);
-  };
+  close() {
+    this.closed = true;
+    for (const url of this.urls) URL.revokeObjectURL(url);
+  }
+
+  private async receiveVideo() {
+    if (!this.waiting) return;
+    this.waiting = false;
+    let blob: Blob;
+    try {
+      blob = await this.video.get();
+    } catch (error) {
+      if (this.closed) return;
+      console.error(error);
+      this.offerVideo('영상을 받지 못했어요. 다시 눌러 주세요.');
+      return;
+    }
+    if (this.closed) return;
+    const result = this.keep(blob, 'video/mp4', 'mp4');
+    // 아이폰의 공유 창은 버튼을 누른 순간에만 열 수 있어 한 번 더 누르게 한다.
+    this.videoBox.replaceChildren(
+      saveButton('영상 저장하기', result),
+      notice(
+        isApple
+          ? '영상이 완성됐어요. 한 번 더 눌러 저장해 주세요.'
+          : '영상을 저장했어요. 저장되지 않았으면 다시 눌러 주세요.',
+      ),
+    );
+    if (!isApple) await save(result.file, result.url);
+  }
+
+  private keep(blob: Blob, type: string, extension: string): Result {
+    const file = new File([blob], fileName(extension), { type });
+    const url = URL.createObjectURL(file);
+    this.urls.push(url);
+    return { file, url };
+  }
 }

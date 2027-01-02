@@ -24,12 +24,14 @@ import { FINISH_AFTER_SECONDS, SHOT_COUNT } from './shooting.service.js';
 /** 촬영이 끝난 뒤 사진을 기다리는 시간 */
 const WAIT_CONNECTED_SECONDS = 10 * 60;
 const WAIT_DISCONNECTED_SECONDS = 60;
+/** 4컷을 확정한 뒤의 상태 */
+const CONFIRMED = ['COMPOSING', 'COMPLETED'];
 
-const folder = (code: string) => `rooms/${code}/`;
-const photoKey = (code: string, slotNo: number, cutNo: number) =>
-  `${folder(code)}${slotNo}-${cutNo}.jpg`;
+export const roomFolder = (code: string) => `rooms/${code}/`;
+export const photoKey = (code: string, slotNo: number, cutNo: number) =>
+  `${roomFolder(code)}${slotNo}-${cutNo}.jpg`;
 const backgroundKey = (code: string, id: string) =>
-  `${folder(code)}background-${id}.jpg`;
+  `${roomFolder(code)}background-${id}.jpg`;
 
 /** 확장자나 브라우저가 알려 준 형식이 아니라 내용으로 JPEG인지 확인한다. */
 function assertJpeg(body: Buffer) {
@@ -179,7 +181,7 @@ export class CutsService {
   /** 4컷과 꾸미기를 확정한다. 두 번 눌러도 처음 정한 것만 남고, 되돌릴 수 없다. */
   async confirm(code: string, token: string, body: unknown) {
     const me = await this.host(code, token);
-    if (me.status === 'COMPOSING') return this.rooms.get(code);
+    if (CONFIRMED.includes(me.status)) return this.rooms.get(code);
     const pick = parsePick(body, await this.backgroundId(me.roomId));
     const photos = await this.photos(me.roomId);
     const available = new Set(photos.map((photo) => photo.cutNo));
@@ -196,7 +198,7 @@ export class CutsService {
     );
     if (result.affectedRows === 1) this.events.emit(ROOM_CHANGED, code);
     const room = await this.rooms.get(code);
-    if (room.status !== 'COMPOSING') {
+    if (!CONFIRMED.includes(room.status)) {
       throw new ConflictException('사진을 고르는 단계가 아닙니다.');
     }
     return room;
@@ -278,7 +280,9 @@ export class CutsService {
       const code = row.code as string;
       try {
         const keys: string[] = [];
-        for await (const file of this.disk.listAll({ prefix: folder(code) })) {
+        for await (const file of this.disk.listAll({
+          prefix: roomFolder(code),
+        })) {
           keys.push(file.key);
         }
         await this.disk.delete(keys);
@@ -292,7 +296,8 @@ export class CutsService {
     }
   }
 
-  private async member(code: string, token: string) {
+  /** 만료되지 않은 방의 참가자인지 확인한다. */
+  async member(code: string, token: string) {
     const me = await this.rooms.findParticipant(code, token);
     if (me.status === 'EXPIRED') throw new GoneException('만료된 방입니다.');
     return me;

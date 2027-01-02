@@ -3,8 +3,16 @@ import { Test } from '@nestjs/testing';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
+import ffmpegStatic from 'ffmpeg-static';
+import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import request from 'supertest';
@@ -23,6 +31,7 @@ const { RoomExpiryService } =
 
 const { RoomGateway } = await import('../src/room/room.gateway.js');
 const { CutsService } = await import('../src/room/cuts.service.js');
+const { VideoService } = await import('../src/room/video.service.js');
 const { ShootingService } = await import('../src/room/shooting.service.js');
 const { RoomService } = await import('../src/room/room.service.js');
 
@@ -260,8 +269,12 @@ describe('방', () => {
       request(app.getHttpServer())
         .get(path)
         .set('Authorization', `Bearer ${token}`);
-    const photo = (code: string, token: string, cutNo: number, body = jpeg()) =>
-      put(`/rooms/${code}/cuts/${cutNo}/photo`, token, body);
+    const photo = (
+      code: string,
+      token: string,
+      cutNo: number,
+      body: Buffer = jpeg(),
+    ) => put(`/rooms/${code}/cuts/${cutNo}/photo`, token, body);
     const state = async (code: string) =>
       (await get(code)).body as {
         status: string;
@@ -281,7 +294,7 @@ describe('방', () => {
         `UPDATE room SET status = 'UPLOADING',
                          first_shot_at = NOW(3) - INTERVAL ? SECOND
           WHERE code = ?`,
-        [141 + secondsAgo, code],
+        [142 + secondsAgo, code],
       );
     const uploaded = (code: string, token: string) =>
       post(`/rooms/${code}/uploaded`, token).expect(204);
@@ -524,6 +537,222 @@ describe('방', () => {
       expect(files(code).filter((f) => f.startsWith('background'))).toEqual([
         `background-${second}.jpg`,
       ]);
+    });
+
+    describe('네컷 영상', () => {
+      const ffmpeg = (options: string, ...args: string[]) => {
+        const { stdout, stderr, status } = spawnSync(
+          ffmpegStatic as unknown as string,
+          ['-hide_banner', '-loglevel', 'error'].concat(
+            options.split(' '),
+            args,
+          ),
+          { maxBuffer: 1e9 },
+        );
+        if (status !== 0) throw new Error(stderr.toString());
+        return Buffer.from(stdout);
+      };
+      /** 6초 영상. 처음 1초는 초록이고, 그 뒤로는 왼쪽이 빨강, 오른쪽이 파랑이다. */
+      const clip = (format: 'mp4' | 'webm') =>
+        ffmpeg(
+          '-f lavfi -i color=c=red:s=320x180:r=15:d=6 -vf',
+          "drawbox=x=160:w=160:h=180:c=blue:t=fill,drawbox=w=320:h=180:c=lime:t=fill:enable='lt(t,1)'",
+          ...(format === 'mp4'
+            ? '-c:v libx264 -movflags frag_keyframe+empty_moov -f mp4 -'
+            : '-c:v libvpx -f webm -'
+          ).split(' '),
+        );
+      const yellow = ffmpeg(
+        '-f lavfi -i color=c=yellow:s=90x160:d=1 -frames:v 1 -f mjpeg -',
+      );
+      const sendClip = (
+        code: string,
+        token: string,
+        cutNo: number,
+        body: Buffer,
+      ) => put(`/rooms/${code}/cuts/${cutNo}/clip`, token, body);
+      const done = (code: string, token: string) =>
+        post(`/rooms/${code}/clips-uploaded`, token).expect(204);
+      const save = (code: string, token: string) =>
+        post(`/rooms/${code}/video`, token);
+      const work = () => app.get(VideoService).work();
+      const result = async (code: string) =>
+        (await get(code)).body as { status: string; videoReady: boolean };
+      const finished = (code: string) =>
+        vi.waitFor(
+          async () => {
+            await work();
+            const room = await result(code);
+            expect(room.status).toBe('COMPLETED');
+            return room;
+          },
+          { timeout: 20_000, interval: 100 },
+        );
+      /** 1~4번 컷을 고르고 확정한 방. 친구의 사진은 1번 컷에만 있다. */
+      const confirmed = async (body?: Buffer) => {
+        const { code, token: host } = await create();
+        const { token: guest } = await join(code);
+        await post(`/rooms/${code}/select`, host).expect(200);
+        await post(`/rooms/${code}/start`, host, { frameId: 1 }).expect(200);
+        for (const no of [1, 2, 3, 4]) {
+          await photo(code, host, no, body).expect(204);
+        }
+        await photo(code, guest, 1, body).expect(204);
+        await endShooting(code);
+        await uploaded(code, host);
+        await uploaded(code, guest);
+        const confirm = () =>
+          post(
+            `/rooms/${code}/pick`,
+            host,
+            pick([1, 2, 3, 4], { filter: 'none' }),
+          ).expect(200);
+        return { code, host, guest, confirm };
+      };
+      /** 영상에서 한 장면의 색을 읽는다. */
+      const reader = (video: Buffer, frame: number) => {
+        const file = joinPath(storageRoot, `check-${frame}.mp4`);
+        writeFileSync(file, video);
+        const raw = ffmpeg(
+          `-i ${file} -vf select=eq(n\\,${frame}) -frames:v 1 -pix_fmt rgb24 -f rawvideo -`,
+        );
+        expect(raw).toHaveLength(720 * 2208 * 3);
+        return (x: number, y: number) => {
+          const at = (y * 720 + x) * 3;
+          return [...raw.subarray(at, at + 3)].map((v) => Math.round(v / 51));
+        };
+      };
+
+      it('찍기 전 5초를 거울 방향으로 넣고, 영상이 없으면 사진으로 채운다', async () => {
+        const { code, host, guest, confirm } = await confirmed(yellow);
+        await sendClip(code, host, 1, clip('mp4')).expect(204);
+        await confirm();
+        await sendClip(code, host, 2, clip('webm')).expect(204);
+        await done(code, host);
+        await save(code, host).expect(204);
+        await work();
+        expect(await result(code)).toMatchObject({
+          status: 'COMPOSING', // 친구의 영상을 기다린다
+          videoReady: false,
+        });
+        await done(code, guest);
+        await save(code, guest).expect(204); // 친구가 또 눌러도 한 번만 만든다
+        expect((await finished(code)).videoReady).toBe(true);
+        await save(code, host).expect(204);
+        expect((await result(code)).status).toBe('COMPLETED');
+
+        const path = `/rooms/${code}/video`;
+        await read(path, 'wrong').expect(401);
+        const { body, headers } = await read(path, guest).expect(200);
+        expect(headers['content-type']).toBe('video/mp4');
+        for (const frame of [0, 149]) {
+          const color = reader(body as Buffer, frame);
+          const second = 36 + 486 + 24; // 2번째 컷의 위쪽 끝
+          expect(color(10, 10)).toEqual([0, 0, 0]); // 프레임
+          expect(color(80, 280)).toEqual([0, 0, 5]); // 방장 왼쪽은 파랑
+          expect(color(320, 280)).toEqual([5, 0, 0]);
+          expect(color(500, 280)).toEqual([5, 5, 0]); // 친구는 사진
+          expect(color(80, second + 240)).toEqual([0, 0, 5]);
+          expect(color(500, second + 240)).toEqual([1, 1, 1]); // 빈칸
+        }
+        // 이미 만든 뒤에는 바뀌지 않는다.
+        await sendClip(code, guest, 1, clip('mp4')).expect(409);
+      }, 30_000);
+
+      it('저장을 누르기 전에는 만들지 않고, 참가자만 확정한 뒤에 누를 수 있다', async () => {
+        const { code, host, guest, confirm } = await confirmed(yellow);
+        await save(code, host).expect(409);
+        await confirm();
+        await done(code, host);
+        await done(code, guest);
+        await save(code, 'wrong').expect(401);
+        await work();
+        const [rows] = await pool.execute<RowDataPacket[]>(
+          'SELECT status, video_attempts FROM room WHERE code = ?',
+          [code],
+        );
+        expect(rows[0]).toEqual({ status: 'COMPOSING', video_attempts: 0 });
+      });
+
+      it('영상은 그 방의 참가자만, 정해진 형식으로만 올린다', async () => {
+        const { code, host } = await confirmed();
+        const other = await create();
+        const path = `/rooms/${code}/video`;
+        await sendClip(code, other.token, 1, clip('mp4')).expect(401);
+        await sendClip(code, host, 9, clip('mp4')).expect(400);
+        await sendClip(code, host, 1, Buffer.from('#EXTM3U\nfile')).expect(400);
+        const tooBig = Buffer.alloc(20 * 1024 * 1024 + 1);
+        await sendClip(code, host, 1, tooBig).expect(413);
+        await read(path, host).expect(404);
+        expect(files(code).some((file) => file.endsWith('.clip'))).toBe(false);
+      });
+
+      it('끊긴 사람의 영상은 20초만 기다리고, 열 수 없는 영상은 사진으로 바꾼다', async () => {
+        const { code, host, confirm } = await confirmed(yellow);
+        const broken = Buffer.from(clip('mp4').subarray(0, 40));
+        await sendClip(code, host, 1, broken).expect(204);
+        await done(code, host);
+        await confirm();
+        await save(code, host).expect(204);
+        await work();
+        expect((await result(code)).status).toBe('COMPOSING');
+        await pool.execute(
+          'UPDATE room SET video_requested_at = video_requested_at - INTERVAL 20 SECOND WHERE code = ?',
+          [code],
+        );
+        expect((await finished(code)).videoReady).toBe(true);
+        const { body } = await read(`/rooms/${code}/video`, host).expect(200);
+        expect(reader(body as Buffer, 0)(80, 280)).toEqual([5, 5, 0]);
+      }, 30_000);
+
+      it('세 번 실패하면 영상 없이 끝나고, 사진은 그대로 받을 수 있다', async () => {
+        const { code, host, guest, confirm } = await confirmed(yellow);
+        await confirm();
+        const lost = joinPath(storageRoot, 'rooms', code, '2-1.jpg');
+        rmSync(lost);
+        await done(code, host);
+        await done(code, guest);
+        await save(code, guest).expect(204);
+        expect((await finished(code)).videoReady).toBe(false);
+        await read(`/rooms/${code}/video`, host).expect(404);
+        await read(`/rooms/${code}/cuts/1/photos/1`, host).expect(200);
+      }, 30_000);
+
+      it('사진도 열 수 없으면 그 칸만 비운다', async () => {
+        const { code, host, guest, confirm } = await confirmed(); // 가짜 사진
+        await confirm();
+        await done(code, host);
+        await done(code, guest);
+        await save(code, guest).expect(204);
+        expect((await finished(code)).videoReady).toBe(true);
+        const { body } = await read(`/rooms/${code}/video`, host).expect(200);
+        expect(reader(body as Buffer, 75)(80, 280)).toEqual([1, 1, 1]);
+      }, 30_000);
+
+      it('만드는 중에 방장이 나가면 결과를 남기지 않는다', async () => {
+        const { code, host, guest, confirm } = await confirmed(yellow);
+        await sendClip(code, host, 1, clip('mp4')).expect(204);
+        await confirm();
+        await done(code, host);
+        await done(code, guest);
+        await save(code, host).expect(204);
+        await vi.waitFor(
+          async () => {
+            void work();
+            const [rows] = await pool.execute<RowDataPacket[]>(
+              'SELECT video_attempts FROM room WHERE code = ?',
+              [code],
+            );
+            expect(rows[0].video_attempts).toBe(1);
+          },
+          { interval: 20 },
+        );
+        await post(`/rooms/${code}/leave`, host).expect(200);
+        await app.get(CutsService).deleteExpiredFiles();
+        await app.get(VideoService).idle();
+        expect((await state(code)).status).toBe('EXPIRED');
+        expect(files(code)).toEqual([]);
+      }, 30_000);
     });
 
     it('방이 만료되면 사진을 모두 지우고, 늦게 온 사진도 남기지 않는다', async () => {

@@ -3,7 +3,9 @@ import {
   getBackground,
   getCuts,
   getPhoto,
+  getVideo,
   previewPick,
+  requestVideo,
   uploadBackground,
 } from './api';
 import type { Pick } from './api';
@@ -12,7 +14,8 @@ import { showCutPicker } from './cut-picker';
 import type { PickState } from './cut-picker';
 import { FRAMES } from './frames';
 import type { Cut, Photo } from './frames';
-import { showResult } from './result';
+import { ResultView } from './result';
+import type { VideoState } from './result';
 import { retrying } from './uploads';
 
 const SHOTS = 8;
@@ -35,7 +38,8 @@ export class Picking {
   /** 가장 최근에 받은 상태만 그린다. 배경 사진을 받는 동안 더 새로운 것이 올 수 있다. */
   private turn = 0;
   private finished = false;
-  private closeResult: (() => void) | undefined;
+  private result: ResultView | undefined;
+  private video: VideoState = 'idle';
   private unsent: Pick | undefined;
   private sending = false;
 
@@ -43,8 +47,16 @@ export class Picking {
     this.cuts = this.loadCuts();
   }
 
-  /** 방이 바뀔 때마다 부른다. 방장은 처음 한 번만 서버의 값에서 이어서 고른다. */
-  async show(pick: Pick | null, confirmed: boolean) {
+  /**
+   * 방이 바뀔 때마다 부른다. 방장은 처음 한 번만 서버의 값에서 이어서 고른다.
+   * video는 확정한 뒤에만 있다.
+   */
+  async show(pick: Pick | null, video?: VideoState) {
+    const confirmed = video !== undefined;
+    if (video) {
+      this.video = video;
+      this.result?.setVideo(video);
+    }
     const { root, isHost } = this.options;
     if (this.finished || (isHost && this.picker && !confirmed)) return;
     const turn = ++this.turn;
@@ -57,7 +69,12 @@ export class Picking {
       this.picker?.destroy();
       // 배경 사진을 받지 못했으면 state에는 원래 배경이 들어 있다.
       const missing = pick?.background.type !== state.background.type;
-      this.closeResult = showResult(root, cuts, this.frame, state, missing);
+      const { code, token, signal } = this.options;
+      this.result = new ResultView(root, cuts, this.frame, state, missing, {
+        request: () => retrying(() => requestVideo(code, token), signal),
+        get: () => retrying(() => getVideo(code, token), signal),
+      });
+      this.result.setVideo(this.video);
     } else if (this.picker) {
       if (state) this.picker.update(state);
     } else {
@@ -74,7 +91,7 @@ export class Picking {
   destroy() {
     this.turn++;
     this.picker?.destroy();
-    this.closeResult?.();
+    this.result?.close();
   }
 
   private get frame() {

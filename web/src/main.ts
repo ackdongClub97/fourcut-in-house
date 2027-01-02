@@ -19,6 +19,7 @@ import { connectRoom } from './live';
 import { PickTimer } from './pick-timer';
 import { Picking } from './picking';
 import { Shooting, cellRatio } from './shooting';
+import { prepareShutterSound } from './shot-effect';
 import { Uploads } from './uploads';
 import type { Socket } from 'socket.io-client';
 
@@ -30,6 +31,7 @@ const stage = $('stage');
 const error = $('error');
 const countdown = $('countdown');
 const tiles = $('call');
+const shotCountdown = $('shot-countdown');
 const myTile = $('my-tile');
 const myVideo = $<HTMLVideoElement>('my-video');
 const sound = $<HTMLButtonElement>('sound');
@@ -68,6 +70,8 @@ const CLOSED_BY_HOST = [
   'COMPLETED',
 ];
 
+/** 고르는 화면과 완성 화면. 컷을 정하는 동안과 그 뒤를 같은 곳에 그린다. */
+const PICKING = ['PICKING', 'COMPOSING', 'COMPLETED'];
 /** 더 찍을 일이 없어 카메라를 끄고 목소리만 이어 가는 상태 */
 const AFTER_SHOOTING = [
   'UPLOADING',
@@ -84,7 +88,7 @@ const STATUS_TEXT: Record<string, string> = {
   PAUSED: '연결이 끊긴 친구를 기다리고 있어요.',
   UPLOADING: '촬영이 끝났어요!',
   PICKING: '마음에 드는 컷을 골라요.',
-  COMPOSING: '네컷이 정해졌어요!',
+  COMPOSING: '네컷이 완성됐어요!',
   COMPLETED: '네컷이 완성됐어요!',
   CANCELLED: '촬영이 취소됐어요.',
   FAILED: '네컷을 만들지 못했어요.',
@@ -136,6 +140,10 @@ let call: Call | undefined;
 let clock: Clock | undefined;
 let shooting: Shooting | undefined;
 let uploads: Uploads | undefined;
+/** 촬영이 끝나 사진과 영상을 보내기 시작했는지 */
+let sending = false;
+/** 확정한 컷. 아직 정하지 않았으면 undefined. */
+let confirmedCuts: number[] | undefined;
 let picking: Picking | undefined;
 let pickTimer: PickTimer | undefined;
 /** 방이 닫히거나 나가면 남은 전송을 멈춘다. */
@@ -265,7 +273,7 @@ function showHome() {
 function showRoom(room: Room) {
   const expired = room.status === 'EXPIRED';
   const me = loadMe(room.code);
-  if (!['SELECTING', 'PICKING', 'COMPOSING'].includes(room.status)) {
+  if (!['SELECTING', ...PICKING].includes(room.status)) {
     stage.replaceChildren();
   }
   next.hidden = true;
@@ -326,14 +334,19 @@ function showRoom(room: Room) {
     return;
   }
 
-  const isPicking = ['PICKING', 'COMPOSING'].includes(room.status);
+  const isPicking = PICKING.includes(room.status);
   tiles.classList.toggle('shooting', room.status === 'SHOOTING');
   voiceOnly = AFTER_SHOOTING.includes(room.status);
   tiles.classList.toggle('voice', voiceOnly);
-  if (voiceOnly) void stopVideo();
+  if (voiceOnly) {
+    void stopVideo();
+    void sendShots(room, me);
+  }
   if (room.status === 'SHOOTING') showShooting(room, me);
   else void shooting?.stop();
-  if (room.status === 'UPLOADING') void finishShooting(room, me);
+  if (room.status === 'UPLOADING') {
+    detail.textContent = '모두의 사진을 모으고 있어요.';
+  }
   if (isPicking) showPicking(room, me);
 
   // 통화가 다른 창으로 옮겨 갔으면 이 창에서는 카메라를 켜지 않는다.
@@ -373,32 +386,43 @@ function showShooting(room: Room, me: Me) {
   // 통화가 없으면 아직 연결 전이거나, 다른 창에서 찍고 있는 것이다.
   if (shooting || !call || !clock || !room.shotTimes) return;
   const socket = live;
-  const sending = new Uploads(room.code, me.token, roomOpen.signal);
-  uploads = sending;
+  const sender = new Uploads(room.code, me.token, roomOpen.signal);
+  uploads = sender;
   shooting = new Shooting({
     times: room.shotTimes.map((time) => Date.parse(time)),
     clock,
     video: myVideo,
-    countdown,
+    tiles,
+    countdown: shotCountdown,
     // 끊겨 있으면 다시 연결된 뒤에 전달된다.
     onCaptured: (cutNo, capturedAt) =>
       socket?.emit('cut:captured', { cutNo, capturedAt }),
-    onPhoto: (cutNo, photo) => sending.add(cutNo, photo),
+    onPhoto: (cutNo, photo) => sender.add(cutNo, photo),
   });
 }
 
-/** 찍은 사진이 모두 올라가면 서버에 알린다. 새로고침했으면 이미 올린 것까지만 쓴다. */
-async function finishShooting(room: Room, me: Me) {
-  detail.textContent = '모두의 사진을 모으고 있어요.';
+/**
+ * 찍은 사진과 영상을 모두 올리고 서버에 알린다. 새로고침했으면 이미 올린 것까지만 쓴다.
+ * 영상은 카메라를 끈 뒤 고르는 동안 올리고, 4컷이 정해지면 고른 컷만 보낸다.
+ */
+async function sendShots(room: Room, me: Me) {
+  if (room.status !== 'PICKING') confirmedCuts = room.pick?.cutNos;
+  if (sending || room.status === 'COMPLETED') return;
+  sending = true;
   await shooting?.stop();
   uploads ??= new Uploads(room.code, me.token, roomOpen.signal);
   await uploads.finish();
+  const clips = shooting?.shots.map(({ clip }) => clip) ?? [];
+  await uploads.sendClips(
+    clips,
+    (cutNo) => confirmedCuts?.includes(cutNo) ?? true,
+  );
 }
 
 /** 모두 같은 화면을 보며 이야기하고, 방장만 고른다. 확정하면 완성될 네컷을 보여 준다. */
 function showPicking(room: Room, me: Me) {
   const isHost = me.slotNo === HOST_SLOT;
-  const confirmed = room.status === 'COMPOSING';
+  const confirmed = room.status !== 'PICKING';
   if (confirmed) {
     const notice =
       room.joinedCount === 1
@@ -406,7 +430,7 @@ function showPicking(room: Room, me: Me) {
         : isHost
           ? '나가면 방이 닫혀요. 친구도 저장했는지 확인해 주세요.'
           : '방장이 나가면 방이 닫혀요. 먼저 저장해 주세요.';
-    detail.textContent = `${notice} 영상은 아직 준비 중이에요.`;
+    detail.textContent = notice;
   } else if (room.joinedCount === 1) {
     detail.textContent = `고른 순서대로 네컷에 들어가요. ${TIME_UP}`;
   } else {
@@ -438,7 +462,9 @@ function showPicking(room: Room, me: Me) {
         e instanceof ApiError ? e.message : '인터넷 연결을 확인해 주세요.';
     },
   });
-  picking.show(room.pick, confirmed).catch((e: unknown) => {
+  const video =
+    room.status === 'COMPOSING' ? 'idle' : room.videoReady ? 'ready' : 'failed';
+  picking.show(room.pick, confirmed ? video : undefined).catch((e: unknown) => {
     if (!roomOpen.signal.aborted) console.error(e);
   });
 }
@@ -561,5 +587,6 @@ async function openRoom(roomCode: string) {
   }
 }
 
+document.addEventListener('click', prepareShutterSound);
 if (code) void openRoom(code);
 else showHome();

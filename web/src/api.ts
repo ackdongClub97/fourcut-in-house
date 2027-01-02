@@ -21,6 +21,8 @@ export interface Room {
   pick: Pick | null;
   /** 고르기와 꾸미기를 마쳐야 하는 시각 */
   pickUntil: string | null;
+  /** COMPLETED인데 false면 영상을 만들지 못한 것이다. */
+  videoReady: boolean;
   expiredReason: 'NOT_STARTED' | 'HOST_LEFT' | 'RETENTION' | null;
 }
 
@@ -45,16 +47,18 @@ async function send(
   token?: string,
   body?: object,
 ) {
-  const isPhoto = body instanceof Blob;
+  const isFile = body instanceof Blob;
   const response = await fetch(path, {
     method,
     headers: {
       ...(token && { Authorization: `Bearer ${token}` }),
       ...(body && {
-        'Content-Type': isPhoto ? 'image/jpeg' : 'application/json',
+        'Content-Type': isFile
+          ? body.type || 'application/octet-stream'
+          : 'application/json',
       }),
     },
-    body: isPhoto ? body : body && JSON.stringify(body),
+    body: isFile ? body : body && JSON.stringify(body),
   });
   if (!response.ok) {
     const { message } = (await response.json().catch(() => ({}))) as {
@@ -102,6 +106,22 @@ export const uploadPhoto = (
 ) => tell('PUT', `${path(code)}/cuts/${cutNo}/photo`, token, photo);
 export const finishUploading = (code: string, token: string) =>
   tell('POST', `${path(code)}/uploaded`, token);
+
+/** 찍은 영상을 올린다. 고르는 동안 미리 올려 기다리는 시간을 줄인다. */
+export const uploadClip = (
+  code: string,
+  token: string,
+  cutNo: number,
+  clip: Blob,
+) => tell('PUT', `${path(code)}/cuts/${cutNo}/clip`, token, clip);
+export const finishClips = (code: string, token: string) =>
+  tell('POST', `${path(code)}/clips-uploaded`, token);
+/** 영상을 만들어 달라고 한다. 다 되면 방 상태로 알려 준다. */
+export const requestVideo = (code: string, token: string) =>
+  tell('POST', `${path(code)}/video`, token);
+/** 완성된 네컷 영상 */
+export const getVideo = async (code: string, token: string) =>
+  (await send('GET', `${path(code)}/video`, token)).blob();
 
 /** 자리 순서와, 누가 어느 컷을 찍었는지 */
 export const getCuts = (code: string, token: string) =>

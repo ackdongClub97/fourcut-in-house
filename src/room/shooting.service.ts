@@ -8,9 +8,9 @@ import { ROOM_CHANGED } from './room.events.js';
 
 export const SHOT_COUNT = 8;
 export const SHOT_INTERVAL_SECONDS = 20;
-/** 마지막 컷을 찍고 저장할 시간을 준 뒤 촬영을 끝낸다. */
+/** 마지막 컷을 저장하고 잠깐 보여 줄 시간을 준 뒤 촬영을 끝낸다. */
 export const FINISH_AFTER_SECONDS =
-  (SHOT_COUNT - 1) * SHOT_INTERVAL_SECONDS + 1;
+  (SHOT_COUNT - 1) * SHOT_INTERVAL_SECONDS + 2;
 /** 방은 만든 사람이 첫 자리에 앉는다. */
 const HOST_SLOT = 1;
 /** 방장이 끊기면 이 시간 동안 돌아오기를 기다린다. */
